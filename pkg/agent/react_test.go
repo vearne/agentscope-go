@@ -540,3 +540,286 @@ func TestReActAgent_InterruptResetOnNewReply(t *testing.T) {
 		t.Error("second reply should not have interrupt metadata")
 	}
 }
+
+func TestReActAgent_ToolApproval_Approve(t *testing.T) {
+	tk := tool.NewToolkit()
+	calcFn := func(_ context.Context, args map[string]interface{}) (*tool.ToolResponse, error) {
+		return &tool.ToolResponse{Content: "42"}, nil
+	}
+	if err := tk.Register("calc", "Calculate", map[string]interface{}{
+		"type": "object",
+		"properties": map[string]interface{}{
+			"expr": map[string]interface{}{"type": "string"},
+		},
+	}, calcFn); err != nil {
+		t.Fatalf("register calc: %v", err)
+	}
+
+	mockM := &mockModel{
+		responses: []*model.ChatResponse{
+			{
+				Content: []message.ContentBlock{
+					message.NewToolUseBlock("call_1", "calc", map[string]interface{}{"expr": "6*7"}),
+				},
+			},
+			model.NewChatResponse([]message.ContentBlock{
+				message.NewTextBlock("result: 42"),
+			}),
+		},
+	}
+
+	agent := NewReActAgent(
+		WithReActName("assistant"),
+		WithReActModel(mockM),
+		WithReActFormatter(&mockFormatter{}),
+		WithReActToolkit(tk),
+		WithReActToolApproval(func(_ context.Context, _ ToolApprovalRequest) (ToolApprovalDecision, error) {
+			return ToolApprovalDecision{Type: ToolDecisionApprove}, nil
+		}),
+	)
+
+	resp, err := agent.Reply(context.Background(), NewUserMsg("user", "calc 6*7"))
+	if err != nil {
+		t.Fatalf("Reply failed: %v", err)
+	}
+
+	text := resp.GetTextContent()
+	if text != "result: 42" {
+		t.Errorf("expected 'result: 42', got '%s'", text)
+	}
+}
+
+func TestReActAgent_ToolApproval_Reject(t *testing.T) {
+	tk := tool.NewToolkit()
+	if err := tk.Register("calc", "Calculate", map[string]interface{}{
+		"type": "object",
+		"properties": map[string]interface{}{
+			"expr": map[string]interface{}{"type": "string"},
+		},
+	}, func(_ context.Context, _ map[string]interface{}) (*tool.ToolResponse, error) {
+		t.Fatal("tool should not be called on reject")
+		return nil, nil
+	}); err != nil {
+		t.Fatalf("register calc: %v", err)
+	}
+
+	mockM := &mockModel{
+		responses: []*model.ChatResponse{
+			{
+				Content: []message.ContentBlock{
+					message.NewToolUseBlock("call_1", "calc", map[string]interface{}{"expr": "6*7"}),
+				},
+			},
+			model.NewChatResponse([]message.ContentBlock{
+				message.NewTextBlock("acknowledged rejection"),
+			}),
+		},
+	}
+
+	agent := NewReActAgent(
+		WithReActName("assistant"),
+		WithReActModel(mockM),
+		WithReActFormatter(&mockFormatter{}),
+		WithReActToolkit(tk),
+		WithReActToolApproval(func(_ context.Context, _ ToolApprovalRequest) (ToolApprovalDecision, error) {
+			return ToolApprovalDecision{Type: ToolDecisionReject, Reason: "not allowed"}, nil
+		}),
+	)
+
+	resp, err := agent.Reply(context.Background(), NewUserMsg("user", "calc 6*7"))
+	if err != nil {
+		t.Fatalf("Reply failed: %v", err)
+	}
+
+	if resp.GetTextContent() != "acknowledged rejection" {
+		t.Errorf("unexpected final text: %s", resp.GetTextContent())
+	}
+
+	msgs := agent.Memory().GetMessages()
+	found := false
+	for _, m := range msgs {
+		if m.Role != "tool" {
+			continue
+		}
+		for _, block := range m.Content {
+			if message.IsToolResultBlock(block) {
+				output := fmt.Sprintf("%v", message.GetBlockToolResultOutput(block))
+				if output == "not allowed" {
+					found = true
+				}
+			}
+		}
+	}
+	if !found {
+		t.Error("expected tool result with rejection reason 'not allowed' in memory")
+	}
+}
+
+func TestReActAgent_ToolApproval_Edit(t *testing.T) {
+	tk := tool.NewToolkit()
+	var capturedArgs map[string]interface{}
+	calcFn := func(_ context.Context, args map[string]interface{}) (*tool.ToolResponse, error) {
+		capturedArgs = args
+		expr, _ := args["expr"].(string)
+		return &tool.ToolResponse{Content: expr}, nil
+	}
+	if err := tk.Register("calc", "Calculate", map[string]interface{}{
+		"type": "object",
+		"properties": map[string]interface{}{
+			"expr": map[string]interface{}{"type": "string"},
+		},
+	}, calcFn); err != nil {
+		t.Fatalf("register calc: %v", err)
+	}
+
+	mockM := &mockModel{
+		responses: []*model.ChatResponse{
+			{
+				Content: []message.ContentBlock{
+					message.NewToolUseBlock("call_1", "calc", map[string]interface{}{"expr": "6*7"}),
+				},
+			},
+			model.NewChatResponse([]message.ContentBlock{
+				message.NewTextBlock("edited result"),
+			}),
+		},
+	}
+
+	agent := NewReActAgent(
+		WithReActName("assistant"),
+		WithReActModel(mockM),
+		WithReActFormatter(&mockFormatter{}),
+		WithReActToolkit(tk),
+		WithReActToolApproval(func(_ context.Context, _ ToolApprovalRequest) (ToolApprovalDecision, error) {
+			return ToolApprovalDecision{
+				Type:       ToolDecisionEdit,
+				EditedArgs: map[string]any{"expr": "7*8"},
+			}, nil
+		}),
+	)
+
+	resp, err := agent.Reply(context.Background(), NewUserMsg("user", "calc"))
+	if err != nil {
+		t.Fatalf("Reply failed: %v", err)
+	}
+
+	if resp.GetTextContent() != "edited result" {
+		t.Errorf("unexpected final text: %s", resp.GetTextContent())
+	}
+	if capturedArgs == nil {
+		t.Fatal("tool was not called")
+	}
+	if capturedArgs["expr"] != "7*8" {
+		t.Errorf("expected edited args expr='7*8', got '%v'", capturedArgs["expr"])
+	}
+}
+
+func TestReActAgent_ToolApproval_CallbackError(t *testing.T) {
+	tk := tool.NewToolkit()
+	if err := tk.Register("calc", "Calculate", map[string]interface{}{
+		"type": "object",
+		"properties": map[string]interface{}{
+			"expr": map[string]interface{}{"type": "string"},
+		},
+	}, func(_ context.Context, _ map[string]interface{}) (*tool.ToolResponse, error) {
+		t.Fatal("tool should not be called on approval error")
+		return nil, nil
+	}); err != nil {
+		t.Fatalf("register calc: %v", err)
+	}
+
+	mockM := &mockModel{
+		responses: []*model.ChatResponse{
+			{
+				Content: []message.ContentBlock{
+					message.NewToolUseBlock("call_1", "calc", map[string]interface{}{"expr": "6*7"}),
+				},
+			},
+			model.NewChatResponse([]message.ContentBlock{
+				message.NewTextBlock("handled error"),
+			}),
+		},
+	}
+
+	agent := NewReActAgent(
+		WithReActName("assistant"),
+		WithReActModel(mockM),
+		WithReActFormatter(&mockFormatter{}),
+		WithReActToolkit(tk),
+		WithReActToolApproval(func(_ context.Context, _ ToolApprovalRequest) (ToolApprovalDecision, error) {
+			return ToolApprovalDecision{}, fmt.Errorf("approval service unavailable")
+		}),
+	)
+
+	resp, err := agent.Reply(context.Background(), NewUserMsg("user", "calc 6*7"))
+	if err != nil {
+		t.Fatalf("Reply failed: %v", err)
+	}
+
+	if resp.GetTextContent() != "handled error" {
+		t.Errorf("unexpected final text: %s", resp.GetTextContent())
+	}
+
+	msgs := agent.Memory().GetMessages()
+	found := false
+	for _, m := range msgs {
+		if m.Role != "tool" {
+			continue
+		}
+		for _, block := range m.Content {
+			if message.IsToolResultBlock(block) {
+				output := fmt.Sprintf("%v", message.GetBlockToolResultOutput(block))
+				if output == "tool approval error: approval service unavailable" {
+					found = true
+				}
+			}
+		}
+	}
+	if !found {
+		t.Error("expected tool result with approval error message in memory")
+	}
+}
+
+func TestReActAgent_ToolApproval_NoCallback(t *testing.T) {
+	tk := tool.NewToolkit()
+	calcFn := func(_ context.Context, args map[string]interface{}) (*tool.ToolResponse, error) {
+		return &tool.ToolResponse{Content: "42"}, nil
+	}
+	if err := tk.Register("calc", "Calculate", map[string]interface{}{
+		"type": "object",
+		"properties": map[string]interface{}{
+			"expr": map[string]interface{}{"type": "string"},
+		},
+	}, calcFn); err != nil {
+		t.Fatalf("register calc: %v", err)
+	}
+
+	mockM := &mockModel{
+		responses: []*model.ChatResponse{
+			{
+				Content: []message.ContentBlock{
+					message.NewToolUseBlock("call_1", "calc", map[string]interface{}{"expr": "6*7"}),
+				},
+			},
+			model.NewChatResponse([]message.ContentBlock{
+				message.NewTextBlock("normal result"),
+			}),
+		},
+	}
+
+	agent := NewReActAgent(
+		WithReActName("assistant"),
+		WithReActModel(mockM),
+		WithReActFormatter(&mockFormatter{}),
+		WithReActToolkit(tk),
+	)
+
+	resp, err := agent.Reply(context.Background(), NewUserMsg("user", "calc 6*7"))
+	if err != nil {
+		t.Fatalf("Reply failed: %v", err)
+	}
+
+	if resp.GetTextContent() != "normal result" {
+		t.Errorf("expected 'normal result', got '%s'", resp.GetTextContent())
+	}
+}

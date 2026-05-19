@@ -160,6 +160,10 @@ func WithReActPostReply(h HookFunc) ReActOption {
 	return func(a *ReActAgent) { a.hooks.postReply = append(a.hooks.postReply, h) }
 }
 
+func WithReActToolApproval(fn ToolApprovalFunc) ReActOption {
+	return func(a *ReActAgent) { a.hooks.toolApproval = fn }
+}
+
 type ReActAgent struct {
 	id        string
 	name      string
@@ -424,6 +428,51 @@ func (a *ReActAgent) thinkAndAct(ctx context.Context) (*message.Msg, error) {
 				attribute.String("gen_ai.tool.name", toolName),
 			)...)
 			toolSpan.SetAttributes(spanToolInputAttrsOnly(args)...)
+
+			if a.hooks.toolApproval != nil {
+				decision, approvalErr := a.hooks.toolApproval(ctx, ToolApprovalRequest{
+					ToolName: toolName,
+					ToolID:   toolID,
+					Args:     args,
+				})
+				if approvalErr != nil {
+					toolSpan.AddEvent("tool_approval_error")
+					toolSpan.RecordError(approvalErr)
+					toolSpan.SetStatus(codes.Error, approvalErr.Error())
+					toolSpan.End()
+					toolResultBlocks = append(toolResultBlocks, message.NewToolResultBlock(
+						toolID, fmt.Sprintf("tool approval error: %v", approvalErr), true,
+					))
+					continue
+				}
+				switch decision.Type {
+				case ToolDecisionReject:
+					reason := decision.Reason
+					if reason == "" {
+						reason = "tool call rejected by human"
+					}
+					toolSpan.AddEvent("tool_rejected")
+					toolSpan.SetAttributes(spanToolOutputAttrsOnly(map[string]any{
+						"error":     reason,
+						"tool_name": toolName,
+					})...)
+					toolSpan.SetStatus(codes.Ok, "rejected")
+					toolSpan.End()
+					toolResultBlocks = append(toolResultBlocks, message.NewToolResultBlock(
+						toolID, reason, true,
+					))
+					continue
+				case ToolDecisionEdit:
+					if decision.EditedArgs != nil {
+						args = decision.EditedArgs
+						toolSpan.SetAttributes(spanToolInputAttrsOnly(args)...)
+					}
+					toolSpan.AddEvent("tool_args_edited")
+				case ToolDecisionApprove:
+					toolSpan.AddEvent("tool_approved")
+				}
+			}
+
 			result, execErr := a.toolkit.Execute(ctx, toolName, args)
 			if execErr != nil {
 				toolSpan.SetAttributes(spanToolOutputAttrsOnly(map[string]any{
