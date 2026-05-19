@@ -23,6 +23,7 @@ type AgentBase interface {
 type HookFunc func(ctx context.Context, agent AgentBase, msg *message.Msg, resp *message.Msg)
 
 type hooks struct {
-	preReply  []HookFunc
-	postReply []HookFunc
+	preReply     []HookFunc
+	postReply    []HookFunc
+	toolApproval ToolApprovalFunc
 }
