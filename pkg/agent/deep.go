@@ -345,6 +345,51 @@ func (a *DeepAgent) thinkAndAct(ctx context.Context) (*message.Msg, error) {
 				attribute.String("gen_ai.tool.name", toolName),
 			)...)
 			toolSpan.SetAttributes(spanToolInputAttrsOnly(args)...)
+
+			if a.hooks.toolApproval != nil {
+				decision, approvalErr := a.hooks.toolApproval(ctx, ToolApprovalRequest{
+					ToolName: toolName,
+					ToolID:   toolID,
+					Args:     args,
+				})
+				if approvalErr != nil {
+					toolSpan.AddEvent("tool_approval_error")
+					toolSpan.RecordError(approvalErr)
+					toolSpan.SetStatus(codes.Error, approvalErr.Error())
+					toolSpan.End()
+					toolResultBlocks = append(toolResultBlocks, message.NewToolResultBlock(
+						toolID, fmt.Sprintf("tool approval error: %v", approvalErr), true,
+					))
+					continue
+				}
+				switch decision.Type {
+				case ToolDecisionReject:
+					reason := decision.Reason
+					if reason == "" {
+						reason = "tool call rejected by human"
+					}
+					toolSpan.AddEvent("tool_rejected")
+					toolSpan.SetAttributes(spanToolOutputAttrsOnly(map[string]any{
+						"error":     reason,
+						"tool_name": toolName,
+					})...)
+					toolSpan.SetStatus(codes.Ok, "rejected")
+					toolSpan.End()
+					toolResultBlocks = append(toolResultBlocks, message.NewToolResultBlock(
+						toolID, reason, true,
+					))
+					continue
+				case ToolDecisionEdit:
+					if decision.EditedArgs != nil {
+						args = decision.EditedArgs
+						toolSpan.SetAttributes(spanToolInputAttrsOnly(args)...)
+					}
+					toolSpan.AddEvent("tool_args_edited")
+				case ToolDecisionApprove:
+					toolSpan.AddEvent("tool_approved")
+				}
+			}
+
 			result, execErr := tk.Execute(ctx, toolName, args)
 			if execErr != nil {
 				toolSpan.SetAttributes(spanToolOutputAttrsOnly(map[string]any{
@@ -457,47 +502,47 @@ func (a *DeepAgent) buildInternalToolkit() {
 	}
 
 	if a.subFactory != nil {
-	if err := a.internalToolkit.Register("delegate_task",
-		"Delegate a task to a subagent. The subagent runs independently with its own context. Use this for complex multi-step work that would clutter your context.",
-		map[string]interface{}{
-			"type": "object",
-			"properties": map[string]interface{}{
-				"task_description": map[string]interface{}{
-					"type":        "string",
-					"description": "Clear description of what the subagent should accomplish",
+		if err := a.internalToolkit.Register("delegate_task",
+			"Delegate a task to a subagent. The subagent runs independently with its own context. Use this for complex multi-step work that would clutter your context.",
+			map[string]interface{}{
+				"type": "object",
+				"properties": map[string]interface{}{
+					"task_description": map[string]interface{}{
+						"type":        "string",
+						"description": "Clear description of what the subagent should accomplish",
+					},
+					"subagent_name": map[string]interface{}{
+						"type":        "string",
+						"description": "Name for the subagent",
+					},
+					"system_prompt": map[string]interface{}{
+						"type":        "string",
+						"description": "Optional system prompt for the subagent",
+					},
 				},
-				"subagent_name": map[string]interface{}{
-					"type":        "string",
-					"description": "Name for the subagent",
-				},
-				"system_prompt": map[string]interface{}{
-					"type":        "string",
-					"description": "Optional system prompt for the subagent",
-				},
+				"required": []string{"task_description", "subagent_name"},
 			},
-			"required": []string{"task_description", "subagent_name"},
-		},
-		func(ctx context.Context, args map[string]interface{}) (*tool.ToolResponse, error) {
-			desc, _ := args["task_description"].(string)
-			name, _ := args["subagent_name"].(string)
-			sysPrompt, _ := args["system_prompt"].(string)
+			func(ctx context.Context, args map[string]interface{}) (*tool.ToolResponse, error) {
+				desc, _ := args["task_description"].(string)
+				name, _ := args["subagent_name"].(string)
+				sysPrompt, _ := args["system_prompt"].(string)
 
-			if desc == "" || name == "" {
-				return tool.NewErrorResponse("task_description and subagent_name are required"), nil
-			}
+				if desc == "" || name == "" {
+					return tool.NewErrorResponse("task_description and subagent_name are required"), nil
+				}
 
-			result, err := a.subFactory.DelegateTask(ctx, DelegateTaskArgs{
-				TaskDescription: desc,
-				SubagentName:    name,
-				SystemPrompt:    sysPrompt,
-			})
-			if err != nil {
-				return tool.NewErrorResponse(fmt.Sprintf("subagent failed: %v", err)), nil
-			}
-			return tool.NewToolResponse(result), nil
-		},
-	); err != nil {
-		log.Printf("[DeepAgent] register tool %q: %v", "delegate_task", err)
-	}
+				result, err := a.subFactory.DelegateTask(ctx, DelegateTaskArgs{
+					TaskDescription: desc,
+					SubagentName:    name,
+					SystemPrompt:    sysPrompt,
+				})
+				if err != nil {
+					return tool.NewErrorResponse(fmt.Sprintf("subagent failed: %v", err)), nil
+				}
+				return tool.NewToolResponse(result), nil
+			},
+		); err != nil {
+			log.Printf("[DeepAgent] register tool %q: %v", "delegate_task", err)
+		}
 	}
 }

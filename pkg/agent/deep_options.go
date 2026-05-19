@@ -71,3 +71,7 @@ func WithDeepPreReply(h HookFunc) DeepOption {
 func WithDeepPostReply(h HookFunc) DeepOption {
 	return func(a *DeepAgent) { a.hooks.postReply = append(a.hooks.postReply, h) }
 }
+
+func WithDeepToolApproval(fn ToolApprovalFunc) DeepOption {
+	return func(a *DeepAgent) { a.hooks.toolApproval = fn }
+}

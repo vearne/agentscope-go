@@ -524,3 +524,241 @@ func TestDeepAgent_Hooks(t *testing.T) {
 		t.Error("post-reply hook not called")
 	}
 }
+
+func TestDeepAgent_ToolApproval_Approve(t *testing.T) {
+	tk := tool.NewToolkit()
+	if err := tk.Register("calc", "Calculate", map[string]interface{}{"type": "object"},
+		func(_ context.Context, _ map[string]interface{}) (*tool.ToolResponse, error) {
+			return tool.NewToolResponse("42"), nil
+		},
+	); err != nil {
+		t.Fatalf("register calc tool: %v", err)
+	}
+	mockM := &mockModel{
+		responses: []*model.ChatResponse{
+			{
+				Content: []message.ContentBlock{
+					message.NewToolUseBlock("call_1", "calc", map[string]interface{}{"expr": "6*7"}),
+				},
+			},
+			model.NewChatResponse([]message.ContentBlock{
+				message.NewTextBlock("result: 42"),
+			}),
+		},
+	}
+	ag := NewDeepAgent(
+		WithDeepModel(mockM),
+		WithDeepFormatter(&mockFormatter{}),
+		WithDeepToolkit(tk),
+		WithDeepCompressor(&TruncatingCompressor{}),
+		WithDeepToolApproval(func(_ context.Context, _ ToolApprovalRequest) (ToolApprovalDecision, error) {
+			return ToolApprovalDecision{Type: ToolDecisionApprove}, nil
+		}),
+	)
+	resp, err := ag.Reply(context.Background(), NewUserMsg("user", "calc 6*7"))
+	if err != nil {
+		t.Fatalf("Reply failed: %v", err)
+	}
+	if resp.GetTextContent() != "result: 42" {
+		t.Errorf("unexpected response: %s", resp.GetTextContent())
+	}
+}
+
+func TestDeepAgent_ToolApproval_Reject(t *testing.T) {
+	tk := tool.NewToolkit()
+	toolCalled := false
+	if err := tk.Register("calc", "Calculate", map[string]interface{}{"type": "object"},
+		func(_ context.Context, _ map[string]interface{}) (*tool.ToolResponse, error) {
+			toolCalled = true
+			return tool.NewToolResponse("42"), nil
+		},
+	); err != nil {
+		t.Fatalf("register calc tool: %v", err)
+	}
+	mockM := &mockModel{
+		responses: []*model.ChatResponse{
+			{
+				Content: []message.ContentBlock{
+					message.NewToolUseBlock("call_1", "calc", map[string]interface{}{"expr": "6*7"}),
+				},
+			},
+			model.NewChatResponse([]message.ContentBlock{
+				message.NewTextBlock("I understand, the tool was rejected"),
+			}),
+		},
+	}
+	ag := NewDeepAgent(
+		WithDeepModel(mockM),
+		WithDeepFormatter(&mockFormatter{}),
+		WithDeepToolkit(tk),
+		WithDeepCompressor(&TruncatingCompressor{}),
+		WithDeepToolApproval(func(_ context.Context, _ ToolApprovalRequest) (ToolApprovalDecision, error) {
+			return ToolApprovalDecision{Type: ToolDecisionReject, Reason: "not allowed"}, nil
+		}),
+	)
+	resp, err := ag.Reply(context.Background(), NewUserMsg("user", "calc 6*7"))
+	if err != nil {
+		t.Fatalf("Reply failed: %v", err)
+	}
+	if toolCalled {
+		t.Error("tool should NOT have been executed after rejection")
+	}
+	msgs := ag.Memory().GetMessages()
+	found := false
+	for _, m := range msgs {
+		for _, block := range m.Content {
+			if message.IsToolResultBlock(block) {
+				if output, ok := block["output"].(string); ok && output == "not allowed" {
+					found = true
+				}
+			}
+		}
+	}
+	if !found {
+		t.Error("expected rejection reason in tool result blocks in memory")
+	}
+	if resp.GetTextContent() != "I understand, the tool was rejected" {
+		t.Errorf("unexpected response: %s", resp.GetTextContent())
+	}
+}
+
+func TestDeepAgent_ToolApproval_Edit(t *testing.T) {
+	tk := tool.NewToolkit()
+	var capturedArgs map[string]interface{}
+	if err := tk.Register("calc", "Calculate", map[string]interface{}{"type": "object"},
+		func(_ context.Context, args map[string]interface{}) (*tool.ToolResponse, error) {
+			capturedArgs = args
+			return tool.NewToolResponse("56"), nil
+		},
+	); err != nil {
+		t.Fatalf("register calc tool: %v", err)
+	}
+	mockM := &mockModel{
+		responses: []*model.ChatResponse{
+			{
+				Content: []message.ContentBlock{
+					message.NewToolUseBlock("call_1", "calc", map[string]interface{}{"expr": "6*7"}),
+				},
+			},
+			model.NewChatResponse([]message.ContentBlock{
+				message.NewTextBlock("edited result: 56"),
+			}),
+		},
+	}
+	ag := NewDeepAgent(
+		WithDeepModel(mockM),
+		WithDeepFormatter(&mockFormatter{}),
+		WithDeepToolkit(tk),
+		WithDeepCompressor(&TruncatingCompressor{}),
+		WithDeepToolApproval(func(_ context.Context, req ToolApprovalRequest) (ToolApprovalDecision, error) {
+			return ToolApprovalDecision{
+				Type:       ToolDecisionEdit,
+				EditedArgs: map[string]any{"expr": "7*8"},
+			}, nil
+		}),
+	)
+	resp, err := ag.Reply(context.Background(), NewUserMsg("user", "calc 6*7"))
+	if err != nil {
+		t.Fatalf("Reply failed: %v", err)
+	}
+	if capturedArgs == nil || capturedArgs["expr"] != "7*8" {
+		t.Errorf("expected tool to receive edited args {expr: 7*8}, got %v", capturedArgs)
+	}
+	if resp.GetTextContent() != "edited result: 56" {
+		t.Errorf("unexpected response: %s", resp.GetTextContent())
+	}
+}
+
+func TestDeepAgent_ToolApproval_CallbackError(t *testing.T) {
+	tk := tool.NewToolkit()
+	toolCalled := false
+	if err := tk.Register("calc", "Calculate", map[string]interface{}{"type": "object"},
+		func(_ context.Context, _ map[string]interface{}) (*tool.ToolResponse, error) {
+			toolCalled = true
+			return tool.NewToolResponse("42"), nil
+		},
+	); err != nil {
+		t.Fatalf("register calc tool: %v", err)
+	}
+	mockM := &mockModel{
+		responses: []*model.ChatResponse{
+			{
+				Content: []message.ContentBlock{
+					message.NewToolUseBlock("call_1", "calc", map[string]interface{}{"expr": "6*7"}),
+				},
+			},
+			model.NewChatResponse([]message.ContentBlock{
+				message.NewTextBlock("approval failed, moving on"),
+			}),
+		},
+	}
+	ag := NewDeepAgent(
+		WithDeepModel(mockM),
+		WithDeepFormatter(&mockFormatter{}),
+		WithDeepToolkit(tk),
+		WithDeepCompressor(&TruncatingCompressor{}),
+		WithDeepToolApproval(func(_ context.Context, _ ToolApprovalRequest) (ToolApprovalDecision, error) {
+			return ToolApprovalDecision{}, fmt.Errorf("approval service unavailable")
+		}),
+	)
+	resp, err := ag.Reply(context.Background(), NewUserMsg("user", "calc 6*7"))
+	if err != nil {
+		t.Fatalf("Reply failed: %v", err)
+	}
+	if toolCalled {
+		t.Error("tool should NOT have been executed when approval callback errors")
+	}
+	msgs := ag.Memory().GetMessages()
+	found := false
+	for _, m := range msgs {
+		for _, block := range m.Content {
+			if message.IsToolResultBlock(block) {
+				if output, ok := block["output"].(string); ok && strings.Contains(output, "tool approval error") {
+					found = true
+				}
+			}
+		}
+	}
+	if !found {
+		t.Error("expected tool approval error in tool result blocks in memory")
+	}
+	if resp.GetTextContent() != "approval failed, moving on" {
+		t.Errorf("unexpected response: %s", resp.GetTextContent())
+	}
+}
+
+func TestDeepAgent_ToolApproval_NoCallback(t *testing.T) {
+	tk := tool.NewToolkit()
+	if err := tk.Register("calc", "Calculate", map[string]interface{}{"type": "object"},
+		func(_ context.Context, _ map[string]interface{}) (*tool.ToolResponse, error) {
+			return tool.NewToolResponse("42"), nil
+		},
+	); err != nil {
+		t.Fatalf("register calc tool: %v", err)
+	}
+	mockM := &mockModel{
+		responses: []*model.ChatResponse{
+			{
+				Content: []message.ContentBlock{
+					message.NewToolUseBlock("call_1", "calc", map[string]interface{}{"expr": "6*7"}),
+				},
+			},
+			model.NewChatResponse([]message.ContentBlock{
+				message.NewTextBlock("The answer is 42."),
+			}),
+		},
+	}
+	ag := NewDeepAgent(
+		WithDeepModel(mockM),
+		WithDeepFormatter(&mockFormatter{}),
+		WithDeepToolkit(tk),
+		WithDeepCompressor(&TruncatingCompressor{}),
+	)
+	resp, err := ag.Reply(context.Background(), NewUserMsg("user", "What is 6*7?"))
+	if err != nil {
+		t.Fatalf("Reply failed: %v", err)
+	}
+	if resp.GetTextContent() != "The answer is 42." {
+		t.Errorf("unexpected response: %s", resp.GetTextContent())
+	}
+}
