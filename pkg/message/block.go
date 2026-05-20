@@ -23,8 +23,8 @@ func NewTextBlock(text string) ContentBlock {
 
 func NewThinkingBlock(thinking string) ContentBlock {
 	return ContentBlock{
-		"type":      string(BlockThinking),
-		"thinking":  thinking,
+		"type":     string(BlockThinking),
+		"thinking": thinking,
 	}
 }
 
@@ -39,9 +39,9 @@ func NewToolUseBlock(id, name string, input interface{}) ContentBlock {
 
 func NewToolResultBlock(id string, output interface{}, isError bool) ContentBlock {
 	return ContentBlock{
-		"type":    string(BlockToolResult),
-		"id":      id,
-		"output":  output,
+		"type":     string(BlockToolResult),
+		"id":       id,
+		"output":   output,
 		"is_error": isError,
 	}
 }

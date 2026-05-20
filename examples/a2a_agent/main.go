@@ -28,10 +28,10 @@ func main() {
 	)
 
 	card := a2a.AgentCard{
-		Name:        "math-expert",
-		ID:          "math-expert-001",
-		Description: "An agent that solves math problems",
-		Endpoint:    "http://localhost:18080",
+		Name:         "math-expert",
+		ID:           "math-expert-001",
+		Description:  "An agent that solves math problems",
+		Endpoint:     "http://localhost:18080",
 		Capabilities: []string{"math", "reasoning"},
 	}
 

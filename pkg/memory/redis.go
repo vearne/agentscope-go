@@ -12,13 +12,13 @@ import (
 
 const (
 	defaultSessionID = "default_session"
-	defaultUserID     = "default_user"
+	defaultUserID    = "default_user"
 )
 
 // RedisMemory is the Redis-based implementation of memory storage.
 // It supports session and user context isolation, with optional key prefix and TTL.
 type RedisMemory struct {
-	client   *redis.Client
+	client    *redis.Client
 	sessionID string
 	userID    string
 	keyPrefix string

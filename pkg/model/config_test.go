@@ -6,10 +6,10 @@ import (
 
 func TestModelConfigOptions(t *testing.T) {
 	tests := []struct {
-		name string
-		setup func() *OpenAIChatModel
-		wantTemp     *float64
-		wantTopP     *float64
+		name          string
+		setup         func() *OpenAIChatModel
+		wantTemp      *float64
+		wantTopP      *float64
 		wantMaxTokens *int
 	}{
 		{
@@ -86,8 +86,8 @@ func TestModelConfigOptions(t *testing.T) {
 
 func TestAnthropicModelConfigOptions(t *testing.T) {
 	tests := []struct {
-		name string
-		setup func() *AnthropicChatModel
+		name     string
+		setup    func() *AnthropicChatModel
 		wantTemp *float64
 		wantTopP *float64
 		wantTopK *int
@@ -158,8 +158,8 @@ func TestAnthropicModelConfigOptions(t *testing.T) {
 
 func TestGeminiModelConfigOptions(t *testing.T) {
 	tests := []struct {
-		name string
-		setup func() *GeminiChatModel
+		name     string
+		setup    func() *GeminiChatModel
 		wantTemp *float64
 		wantTopP *float64
 		wantTopK *int

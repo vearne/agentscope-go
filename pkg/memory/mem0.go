@@ -95,10 +95,10 @@ func (m *Mem0LongTermMemory) Record(ctx context.Context, msgs []*message.Msg) (i
 		}
 
 		record := memoryRecord{
-			ID:        generateID(),
-			Content:   content,
+			ID:         generateID(),
+			Content:    content,
 			MemoryType: "semantic",
-			CreatedAt: time.Now(),
+			CreatedAt:  time.Now(),
 			Metadata: metadata{
 				AgentID: m.agentID,
 				UserID:  m.userID,
@@ -155,10 +155,10 @@ func (m *Mem0LongTermMemory) RecordToMemory(ctx context.Context, thinking string
 	fullContent.WriteString(strings.Join(content, "\n"))
 
 	record := memoryRecord{
-		ID:        generateID(),
-		Content:   fullContent.String(),
+		ID:         generateID(),
+		Content:    fullContent.String(),
 		MemoryType: "semantic",
-		CreatedAt: time.Now(),
+		CreatedAt:  time.Now(),
 		Metadata: metadata{
 			AgentID: m.agentID,
 			UserID:  m.userID,

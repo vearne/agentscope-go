@@ -7,12 +7,12 @@ import (
 )
 
 type ChatResponse struct {
-	Content   []message.ContentBlock    `json:"content"`
-	ID        string                    `json:"id"`
-	CreatedAt string                    `json:"created_at"`
-	Type      string                    `json:"type"`
-	Usage     *ChatUsage                `json:"usage,omitempty"`
-	Metadata  map[string]interface{}    `json:"metadata,omitempty"`
+	Content   []message.ContentBlock `json:"content"`
+	ID        string                 `json:"id"`
+	CreatedAt string                 `json:"created_at"`
+	Type      string                 `json:"type"`
+	Usage     *ChatUsage             `json:"usage,omitempty"`
+	Metadata  map[string]interface{} `json:"metadata,omitempty"`
 }
 
 type ChatUsage struct {

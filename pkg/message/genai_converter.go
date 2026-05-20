@@ -11,10 +11,10 @@ type GenAIPart map[string]interface{}
 
 // GenAIMessage represents a message in OpenTelemetry GenAI format.
 type GenAIMessage struct {
-	Role         string       `json:"role"`
-	Parts        []GenAIPart  `json:"parts"`
-	Name         string       `json:"name,omitempty"`
-	FinishReason string       `json:"finish_reason,omitempty"`
+	Role         string      `json:"role"`
+	Parts        []GenAIPart `json:"parts"`
+	Name         string      `json:"name,omitempty"`
+	FinishReason string      `json:"finish_reason,omitempty"`
 }
 
 // ConvertBlockToPart converts a content block to OpenTelemetry GenAI part format.

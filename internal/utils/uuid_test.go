@@ -59,5 +59,3 @@ func BenchmarkShortUUID(b *testing.B) {
 		_ = ShortUUID()
 	}
 }
-
-

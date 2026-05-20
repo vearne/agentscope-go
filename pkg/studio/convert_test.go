@@ -34,9 +34,9 @@ func TestMsgToPayload_SingleText(t *testing.T) {
 
 func TestMsgToPayload_MultipleBlocks(t *testing.T) {
 	msg := &message.Msg{
-		ID:      "test-id",
-		Name:    "assistant",
-		Role:    "assistant",
+		ID:   "test-id",
+		Name: "assistant",
+		Role: "assistant",
 		Content: []message.ContentBlock{
 			message.NewTextBlock("thinking..."),
 			message.NewToolUseBlock("t1", "calculator", map[string]interface{}{"expr": "2+2"}),
@@ -63,9 +63,9 @@ func TestMsgToPayload_MultipleBlocks(t *testing.T) {
 
 func TestMsgToPayload_ToolResultBlock(t *testing.T) {
 	msg := &message.Msg{
-		ID:      "test-id",
-		Name:    "tool",
-		Role:    "tool",
+		ID:   "test-id",
+		Name: "tool",
+		Role: "tool",
 		Content: []message.ContentBlock{
 			message.NewToolResultBlock("t1", "4", false),
 		},

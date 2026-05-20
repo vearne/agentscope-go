@@ -411,8 +411,8 @@ func formatAnthropicTools(schemas []ToolSchema) []map[string]interface{} {
 	result := make([]map[string]interface{}, len(schemas))
 	for i, s := range schemas {
 		result[i] = map[string]interface{}{
-			"name":        s.Function.Name,
-			"description": s.Function.Description,
+			"name":         s.Function.Name,
+			"description":  s.Function.Description,
 			"input_schema": s.Function.Parameters,
 		}
 	}

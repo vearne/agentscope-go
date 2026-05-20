@@ -31,10 +31,10 @@ func NewOpenAIChatModel(modelName, apiKey, baseURL string, stream bool, opts ...
 	baseURL = strings.TrimRight(baseURL, "/")
 
 	model := &OpenAIChatModel{
-		modelName:  modelName,
-		apiKey:     apiKey,
-		baseURL:    baseURL,
-		stream:     stream,
+		modelName: modelName,
+		apiKey:    apiKey,
+		baseURL:   baseURL,
+		stream:    stream,
 		httpClient: &http.Client{
 			Timeout: 300 * time.Second,
 		},

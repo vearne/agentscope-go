@@ -477,7 +477,7 @@ func formatGeminiToolConfig(choice string, tools []ToolSchema) map[string]interf
 	default:
 		return map[string]interface{}{
 			"function_calling_config": map[string]interface{}{
-				"mode":              "ANY",
+				"mode":                   "ANY",
 				"allowed_function_names": []string{choice},
 			},
 		}

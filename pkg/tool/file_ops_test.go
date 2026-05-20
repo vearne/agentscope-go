@@ -447,14 +447,14 @@ func TestExpandHome(t *testing.T) {
 
 func TestCalculateViewRanges(t *testing.T) {
 	tests := []struct {
-		name       string
-		oldN       int
-		newN       int
-		start      int
-		end        int
-		extra      int
-		wantStart  int
-		wantEnd    int
+		name      string
+		oldN      int
+		newN      int
+		start     int
+		end       int
+		extra     int
+		wantStart int
+		wantEnd   int
 	}{
 		{"basic", 10, 10, 5, 5, 2, 3, 7},
 		{"at_top", 10, 10, 1, 1, 5, 1, 6},

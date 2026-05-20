@@ -61,11 +61,11 @@ func (f *AnthropicChatFormatter) Format(msgs []*message.Msg) ([]model.FormattedM
 				rawOutput := message.GetBlockToolResultOutput(block)
 				output := outputToBlocks(rawOutput)
 				result = append(result, model.FormattedMessage{
-					"role":    "user",
+					"role": "user",
 					"content": []interface{}{map[string]interface{}{
-						"type":           "tool_result",
-						"tool_use_id":    id,
-						"content":        output,
+						"type":        "tool_result",
+						"tool_use_id": id,
+						"content":     output,
 					}},
 				})
 			case message.BlockImage:

@@ -78,10 +78,10 @@ func TestA2AServer_GetCard(t *testing.T) {
 	addr := freePort(t)
 	ma := &mockAgent{name: "card-agent", id: "agent-2"}
 	card := AgentCard{
-		Name:        "card-agent",
-		ID:          "agent-2",
-		Description: "card test",
-		Endpoint:    "http://" + addr,
+		Name:         "card-agent",
+		ID:           "agent-2",
+		Description:  "card test",
+		Endpoint:     "http://" + addr,
 		Capabilities: []string{"reply", "observe"},
 	}
 

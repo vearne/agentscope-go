@@ -15,10 +15,10 @@ import (
 // Currently only SQLite is supported. The SQL syntax uses SQLite-specific
 // features such as "INSERT OR IGNORE" and "INSERT OR REPLACE".
 type SQLMemory struct {
-	db        *sql.DB
-	sessionID string
-	userID    string
-	mu        sync.RWMutex
+	db          *sql.DB
+	sessionID   string
+	userID      string
+	mu          sync.RWMutex
 	initialized bool
 }
 
@@ -375,14 +375,14 @@ func (sm *SQLMemory) Delete(ctx context.Context, msgIDs []string) (int, error) {
 		args[i] = id
 	}
 
-	query := fmt.Sprintf("DELETE FROM message_marks WHERE msg_id IN (%s)", 
+	query := fmt.Sprintf("DELETE FROM message_marks WHERE msg_id IN (%s)",
 		strings.Join(placeholders, ", "))
 	_, err = tx.ExecContext(ctx, query, args...)
 	if err != nil {
 		return 0, err
 	}
 
-	query = fmt.Sprintf("DELETE FROM messages WHERE id IN (%s)", 
+	query = fmt.Sprintf("DELETE FROM messages WHERE id IN (%s)",
 		strings.Join(placeholders, ", "))
 	result, err := tx.ExecContext(ctx, query, args...)
 	if err != nil {
@@ -468,14 +468,14 @@ func (sm *SQLMemory) deleteMessagesTx(ctx context.Context, tx *sql.Tx, msgIDs []
 		args[i] = id
 	}
 
-	query := fmt.Sprintf("DELETE FROM message_marks WHERE msg_id IN (%s)", 
+	query := fmt.Sprintf("DELETE FROM message_marks WHERE msg_id IN (%s)",
 		strings.Join(placeholders, ", "))
 	_, err := tx.ExecContext(ctx, query, args...)
 	if err != nil {
 		return 0, err
 	}
 
-	query = fmt.Sprintf("DELETE FROM messages WHERE id IN (%s)", 
+	query = fmt.Sprintf("DELETE FROM messages WHERE id IN (%s)",
 		strings.Join(placeholders, ", "))
 	result, err := tx.ExecContext(ctx, query, args...)
 	if err != nil {
@@ -555,7 +555,7 @@ func (sm *SQLMemory) UpdateMessagesMark(ctx context.Context, newMark string, old
 			placeholders[i] = "?"
 			msgIDArgs[i] = id
 		}
-		query += fmt.Sprintf(" AND id IN (%s)", 
+		query += fmt.Sprintf(" AND id IN (%s)",
 			strings.Join(placeholders, ", "))
 		args = append(args, msgIDArgs...)
 	}

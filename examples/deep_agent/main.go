@@ -110,13 +110,13 @@ func lookupDocs(_ context.Context, args map[string]interface{}) (*tool.ToolRespo
 	docs := map[string]map[string]string{
 		"Go": {
 			"memory management": "Go uses garbage collection (GC) with a concurrent tri-color mark-and-sweep collector. Memory is automatically managed — developers allocate with make/new and the GC reclaims unreachable objects. No manual memory management required.",
-			"concurrency":      "Go uses goroutines (lightweight green threads managed by the Go runtime) and channels (typed conduits for communicating between goroutines). The philosophy is: 'Do not communicate by sharing memory; instead, share memory by communicating.'",
-			"error handling":   "Go uses explicit error return values: functions return (result, error). Errors are checked with if err != nil. Go also supports panic/recover for exceptional cases but idiomatic code uses error values.",
+			"concurrency":       "Go uses goroutines (lightweight green threads managed by the Go runtime) and channels (typed conduits for communicating between goroutines). The philosophy is: 'Do not communicate by sharing memory; instead, share memory by communicating.'",
+			"error handling":    "Go uses explicit error return values: functions return (result, error). Errors are checked with if err != nil. Go also supports panic/recover for exceptional cases but idiomatic code uses error values.",
 		},
 		"Rust": {
 			"memory management": "Rust uses ownership system with borrow checker at compile time. No garbage collector. Memory is managed through ownership rules: each value has one owner, and when the owner goes out of scope, the value is dropped.",
-			"concurrency":      "Rust guarantees memory safety in concurrent code through ownership and type system (Send, Sync traits). Uses OS threads with std::thread, async/await with tokio, and message passing via channels (similar concept to Go channels but with different guarantees).",
-			"error handling":   "Rust uses Result<T, E> enum for recoverable errors and Option<T> for nullable values. Uses the ? operator for error propagation. Unrecoverable errors use panic!/panic!, similar to Go's panic but with compile-time guarantees.",
+			"concurrency":       "Rust guarantees memory safety in concurrent code through ownership and type system (Send, Sync traits). Uses OS threads with std::thread, async/await with tokio, and message passing via channels (similar concept to Go channels but with different guarantees).",
+			"error handling":    "Rust uses Result<T, E> enum for recoverable errors and Option<T> for nullable values. Uses the ? operator for error propagation. Unrecoverable errors use panic!/panic!, similar to Go's panic but with compile-time guarantees.",
 		},
 	}
 

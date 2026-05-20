@@ -176,8 +176,8 @@ func WerewolvesGame(ctx context.Context, agents []*agent.ReActAgent) error {
 						target, role,
 					))
 					if err := seerAgent.Observe(ctx, resultMsg); err != nil {
-					log.Printf("observe error for %s: %v", seerAgent.Name(), err)
-				}
+						log.Printf("observe error for %s: %v", seerAgent.Name(), err)
+					}
 					fmt.Printf("  Seer checked %s\n", target)
 				}
 			}
@@ -196,7 +196,7 @@ func WerewolvesGame(ctx context.Context, agents []*agent.ReActAgent) error {
 			}
 		}
 
-			deadTonight := []string{}
+		deadTonight := []string{}
 		for _, name := range []string{killedPlayer, poisonedPlayer, shotPlayer} {
 			if name != "" {
 				deadTonight = append(deadTonight, name)
