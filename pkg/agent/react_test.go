@@ -823,3 +823,134 @@ func TestReActAgent_ToolApproval_NoCallback(t *testing.T) {
 		t.Errorf("expected 'normal result', got '%s'", resp.GetTextContent())
 	}
 }
+
+type mockStreamModel struct {
+	responses [][][]message.ContentBlock
+	callCount int
+}
+
+func (m *mockStreamModel) Call(_ context.Context, _ []model.FormattedMessage, _ ...model.CallOption) (*model.ChatResponse, error) {
+	return nil, fmt.Errorf("non-stream call not supported")
+}
+
+func (m *mockStreamModel) Stream(_ context.Context, _ []model.FormattedMessage, _ ...model.CallOption) (<-chan model.ChatResponse, error) {
+	if m.callCount >= len(m.responses) {
+		return nil, fmt.Errorf("no more mock responses")
+	}
+	resp := m.responses[m.callCount]
+	m.callCount++
+
+	ch := make(chan model.ChatResponse, len(resp))
+	go func() {
+		defer close(ch)
+		for _, contentBlocks := range resp {
+			ch <- model.ChatResponse{
+				Content: contentBlocks,
+			}
+		}
+	}()
+	return ch, nil
+}
+
+func (m *mockStreamModel) ModelName() string { return "mock-stream" }
+func (m *mockStreamModel) IsStream() bool    { return true }
+
+func TestReActAgent_StreamSimpleReply(t *testing.T) {
+	mockM := &mockStreamModel{
+		responses: [][][]message.ContentBlock{
+			{
+				{message.NewTextBlock("Hello")},
+				{message.NewTextBlock("Hello!")},
+				{message.NewTextBlock("Hello! How")},
+				{message.NewTextBlock("Hello! How can")},
+				{message.NewTextBlock("Hello! How can I")},
+				{message.NewTextBlock("Hello! How can I help?")},
+			},
+		},
+	}
+
+	agent := NewReActAgent(
+		WithReActName("assistant"),
+		WithReActModel(mockM),
+		WithReActFormatter(&mockFormatter{}),
+	)
+
+	msg := NewUserMsg("user", "Hi there")
+	ch, err := agent.ReplyStream(context.Background(), msg)
+	if err != nil {
+		t.Fatalf("ReplyStream failed: %v", err)
+	}
+
+	var messages []*message.Msg
+	for streamMsg := range ch {
+		messages = append(messages, streamMsg)
+	}
+
+	if len(messages) != 6 {
+		t.Errorf("expected 6 stream messages, got %d", len(messages))
+	}
+
+	lastMsg := messages[len(messages)-1]
+	if lastMsg.GetTextContent() != "Hello! How can I help?" {
+		t.Errorf("unexpected final text: %s", lastMsg.GetTextContent())
+	}
+
+	if agent.Memory().Size() != 2 {
+		t.Errorf("expected 2 messages in memory (user + assistant), got %d", agent.Memory().Size())
+	}
+}
+
+func TestReActAgent_StreamWithToolUse(t *testing.T) {
+	tk := tool.NewToolkit()
+	weatherFn := func(_ context.Context, args map[string]interface{}) (*tool.ToolResponse, error) {
+		city, _ := args["city"].(string)
+		return &tool.ToolResponse{Content: "sunny, 25°C in " + city}, nil
+	}
+	if err := tk.Register("get_weather", "Get weather", map[string]interface{}{
+		"type": "object",
+		"properties": map[string]interface{}{
+			"city": map[string]interface{}{"type": "string"},
+		},
+	}, weatherFn); err != nil {
+		t.Fatalf("register get_weather: %v", err)
+	}
+
+	mockM := &mockStreamModel{
+		responses: [][][]message.ContentBlock{
+			{
+				{message.NewToolUseBlock("call_1", "get_weather", map[string]interface{}{"city": "Beijing"})},
+			},
+			{
+				{message.NewTextBlock("The")},
+				{message.NewTextBlock("The weather")},
+				{message.NewTextBlock("The weather is sunny")},
+			},
+		},
+	}
+
+	agent := NewReActAgent(
+		WithReActName("assistant"),
+		WithReActModel(mockM),
+		WithReActFormatter(&mockFormatter{}),
+		WithReActToolkit(tk),
+	)
+
+	msg := NewUserMsg("user", "What's the weather in Beijing?")
+	ch, err := agent.ReplyStream(context.Background(), msg)
+	if err != nil {
+		t.Fatalf("ReplyStream failed: %v", err)
+	}
+
+	var messages []*message.Msg
+	for streamMsg := range ch {
+		messages = append(messages, streamMsg)
+	}
+
+	if len(messages) < 2 {
+		t.Errorf("expected at least 2 stream messages, got %d", len(messages))
+	}
+
+	if agent.Memory().Size() != 4 {
+		t.Errorf("expected 4 messages in memory (user + tool_use + tool_result + final), got %d", agent.Memory().Size())
+	}
+}

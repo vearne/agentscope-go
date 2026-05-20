@@ -762,3 +762,100 @@ func TestDeepAgent_ToolApproval_NoCallback(t *testing.T) {
 		t.Errorf("unexpected response: %s", resp.GetTextContent())
 	}
 }
+
+func TestDeepAgent_StreamSimpleReply(t *testing.T) {
+	mockM := &mockStreamModel{
+		responses: [][][]message.ContentBlock{
+			{
+				{message.NewTextBlock("Deep")},
+				{message.NewTextBlock("Deep thinking")},
+				{message.NewTextBlock("Deep thinking response")},
+			},
+		},
+	}
+
+	agent := NewDeepAgent(
+		WithDeepName("deep_assistant"),
+		WithDeepModel(mockM),
+		WithDeepFormatter(&mockFormatter{}),
+	)
+
+	msg := NewUserMsg("user", "Test deep stream")
+	ch, err := agent.ReplyStream(context.Background(), msg)
+	if err != nil {
+		t.Fatalf("ReplyStream failed: %v", err)
+	}
+
+	var messages []*message.Msg
+	for streamMsg := range ch {
+		messages = append(messages, streamMsg)
+	}
+
+	if len(messages) != 3 {
+		t.Errorf("expected 3 stream messages, got %d", len(messages))
+	}
+
+	lastMsg := messages[len(messages)-1]
+	if lastMsg.GetTextContent() != "Deep thinking response" {
+		t.Errorf("unexpected final text: %s", lastMsg.GetTextContent())
+	}
+
+	if agent.Memory().Size() != 2 {
+		t.Errorf("expected 2 messages in memory (user + assistant), got %d", agent.Memory().Size())
+	}
+}
+
+func TestDeepAgent_StreamWithToolUse(t *testing.T) {
+	tk := tool.NewToolkit()
+	calcFn := func(_ context.Context, args map[string]interface{}) (*tool.ToolResponse, error) {
+		expr, _ := args["expr"].(string)
+		return &tool.ToolResponse{Content: "result of " + expr + " is 42"}, nil
+	}
+	if err := tk.Register("calc", "Calculate", map[string]interface{}{
+		"type": "object",
+		"properties": map[string]interface{}{
+			"expr": map[string]interface{}{"type": "string"},
+		},
+	}, calcFn); err != nil {
+		t.Fatalf("register calc: %v", err)
+	}
+
+	mockM := &mockStreamModel{
+		responses: [][][]message.ContentBlock{
+			{
+				{message.NewToolUseBlock("call_1", "calc", map[string]interface{}{"expr": "6*7"})},
+			},
+			{
+				{message.NewTextBlock("The")},
+				{message.NewTextBlock("The answer")},
+				{message.NewTextBlock("The answer is 42")},
+			},
+		},
+	}
+
+	agent := NewDeepAgent(
+		WithDeepName("deep_assistant"),
+		WithDeepModel(mockM),
+		WithDeepFormatter(&mockFormatter{}),
+		WithDeepToolkit(tk),
+	)
+
+	msg := NewUserMsg("user", "Calculate 6*7")
+	ch, err := agent.ReplyStream(context.Background(), msg)
+	if err != nil {
+		t.Fatalf("ReplyStream failed: %v", err)
+	}
+
+	var messages []*message.Msg
+	for streamMsg := range ch {
+		messages = append(messages, streamMsg)
+	}
+
+	if len(messages) < 2 {
+		t.Errorf("expected at least 2 stream messages, got %d", len(messages))
+	}
+
+	if agent.Memory().Size() != 4 {
+		t.Errorf("expected 4 messages in memory (user + tool_use + tool_result + final), got %d", agent.Memory().Size())
+	}
+}
