@@ -111,6 +111,32 @@ mem := memory.NewSQLMemory(
 // Usage is the same as InMemoryMemory
 ```
 
+#### 4. MarkdownTieredMemory
+
+File-backed tiered storage: daily markdown under `short-term/`, compressed summaries under `long-term/`, plus optional persistent instructions in `AGENTS.md` at the store root (`basePath`).
+
+```go
+mem, err := memory.NewMarkdownTieredMemory(
+    memory.WithMarkdownBasePath("/path/to/store"),
+    memory.WithShortTermDays(7),
+)
+```
+
+**AGENTS.md (editable system prompt)**
+
+- Created as an empty file on first open if missing; edit it by hand to add rules, tone, language, and so on.
+- `GetMemory`, `GetMessages`, and `ToStrList` re-read the file on each call and prepend a `system` message when content is non-empty (not affected by mark filters).
+- `Add` does not persist that message; `Clear` removes conversation files but keeps `AGENTS.md`.
+- Can be combined with `WithReActSystemPrompt` (both system messages are sent; AGENTS.md is typically first).
+
+**Size() vs GetMemory()**
+
+- `Size()` counts only entries in `short-term/` and `long-term/` — **not** the AGENTS.md system line.
+- After `Clear()`, `Size()` is `0` even if `AGENTS.md` still has text; `len(GetMemory(...))` may still be `1` until the file is emptied.
+- Use `len(GetMemory(ctx, "", "", false))` when you need the message count actually returned to the agent.
+
+See `examples/markdown_memory` and `examples/markdown_memory_llm`.
+
 ## Long Term Memory
 
 Long-term memory provides persistent storage and retrieval of information over extended periods with semantic search capabilities.

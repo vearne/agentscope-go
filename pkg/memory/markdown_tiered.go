@@ -15,6 +15,12 @@ import (
 	"github.com/vearne/agentscope-go/pkg/message"
 )
 
+const (
+	agentsMDFilename   = "AGENTS.md"
+	agentsMDSystemID   = "agents-md-system"
+	agentsMDSourceMeta = "AGENTS.md"
+)
+
 // MemoryCompressor compresses messages into long-term summary facts.
 type MemoryCompressor interface {
 	Compress(ctx context.Context, msgs []*message.Msg) ([]*message.Msg, error)
@@ -30,6 +36,10 @@ type LongTermLimit struct {
 }
 
 // MarkdownTieredMemory stores messages in markdown files with short-term (by day) and long-term tiers.
+//
+// Persistent agent instructions live in basePath/AGENTS.md (created empty if missing). Users may edit
+// that file by hand; GetMemory, GetMessages, and ToStrList prepend its content as a system message on
+// each read. AGENTS.md is not written by Add, is kept across Clear, and is not included in Size.
 type MarkdownTieredMemory struct {
 	basePath              string
 	shortTermDays         int
@@ -97,7 +107,7 @@ func WithMaxSummaryFactsPerDay(n int) MarkdownTieredOption {
 	}
 }
 
-// NewMarkdownTieredMemory creates a markdown-backed tiered memory store.
+// NewMarkdownTieredMemory creates a markdown-backed tiered memory store and ensures basePath/AGENTS.md exists.
 func NewMarkdownTieredMemory(opts ...MarkdownTieredOption) (*MarkdownTieredMemory, error) {
 	m := &MarkdownTieredMemory{
 		shortTermDays:         7,
@@ -136,10 +146,71 @@ func NewMarkdownTieredMemory(opts ...MarkdownTieredOption) (*MarkdownTieredMemor
 	if err := m.loadMeta(); err != nil {
 		return nil, err
 	}
+	if err := m.ensureAgentsMD(); err != nil {
+		return nil, fmt.Errorf("ensure AGENTS.md: %w", err)
+	}
 	if err := m.rebuildIndexAndStats(); err != nil {
 		return nil, err
 	}
 	return m, nil
+}
+
+func (m *MarkdownTieredMemory) agentsMDPath() string {
+	return filepath.Join(m.basePath, agentsMDFilename)
+}
+
+// ensureAgentsMD creates an empty AGENTS.md when missing so users can edit it by hand.
+func (m *MarkdownTieredMemory) ensureAgentsMD() error {
+	path := m.agentsMDPath()
+	if _, err := os.Stat(path); err == nil {
+		return nil
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	return os.WriteFile(path, nil, 0o644)
+}
+
+func (m *MarkdownTieredMemory) readAgentsMDLocked() (string, error) {
+	data, err := os.ReadFile(m.agentsMDPath())
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", nil
+		}
+		return "", err
+	}
+	return strings.TrimSpace(string(data)), nil
+}
+
+func (m *MarkdownTieredMemory) agentsSystemMessageLocked() (*message.Msg, error) {
+	content, err := m.readAgentsMDLocked()
+	if err != nil {
+		return nil, err
+	}
+	if content == "" {
+		return nil, nil
+	}
+	msg := message.NewMsg("system", content, "system")
+	msg.ID = agentsMDSystemID
+	if msg.Metadata == nil {
+		msg.Metadata = make(map[string]any)
+	}
+	msg.Metadata["source"] = agentsMDSourceMeta
+	return msg, nil
+}
+
+// prependAgentsMDLocked prepends AGENTS.md as a system message; not persisted and not included in Size.
+func (m *MarkdownTieredMemory) prependAgentsMDLocked(msgs []*message.Msg) ([]*message.Msg, error) {
+	sys, err := m.agentsSystemMessageLocked()
+	if err != nil {
+		return nil, err
+	}
+	if sys == nil {
+		return msgs, nil
+	}
+	out := make([]*message.Msg, 0, len(msgs)+1)
+	out = append(out, sys)
+	out = append(out, msgs...)
+	return out, nil
 }
 
 func (m *MarkdownTieredMemory) shortTermDir() string {
@@ -519,9 +590,10 @@ func (m *MarkdownTieredMemory) rewriteLongTermFileLocked(rel string, msgs []*mes
 	return os.WriteFile(path, []byte(content), 0o644)
 }
 
-// GetMessages returns short-term messages and long-term summary facts sorted by timestamp.
+// GetMessages returns the AGENTS.md system prompt (when non-empty), then short-term messages
+// and long-term summary facts sorted by timestamp. See Size for how this differs from stored entry count.
 func (m *MarkdownTieredMemory) GetMessages() []*message.Msg {
-	msgs, err := m.loadAllMessages(context.Background(), "", "", false)
+	msgs, err := m.GetMemory(context.Background(), "", "", false)
 	if err != nil {
 		return nil
 	}
@@ -529,7 +601,9 @@ func (m *MarkdownTieredMemory) GetMessages() []*message.Msg {
 }
 
 // GetMemory retrieves messages with optional mark filtering.
-// prependSummary is ignored; long-term facts are already included when loading all tiers.
+// When basePath/AGENTS.md has content, it is always prepended as a system message (re-read on each call),
+// regardless of mark filters. prependSummary is ignored; long-term facts are already included when loading all tiers.
+// The prepended system message is not counted by Size.
 func (m *MarkdownTieredMemory) GetMemory(ctx context.Context, mark string, excludeMark string, _ bool) ([]*message.Msg, error) {
 	return m.loadAllMessages(ctx, mark, excludeMark, false)
 }
@@ -550,7 +624,7 @@ func (m *MarkdownTieredMemory) loadAllMessages(_ context.Context, mark, excludeM
 	sort.Slice(result, func(i, j int) bool {
 		return result[i].Timestamp < result[j].Timestamp
 	})
-	return result, nil
+	return m.prependAgentsMDLocked(result)
 }
 
 func (m *MarkdownTieredMemory) walkTierLocked(dir, tier, mark, excludeMark string, out *[]*message.Msg) error {
@@ -608,7 +682,7 @@ func messageMatchesMarks(marks []string, required, excluded string) bool {
 	return true
 }
 
-// Clear removes all short-term, long-term, and meta index data.
+// Clear removes all short-term, long-term, and meta index data. basePath/AGENTS.md is not removed.
 func (m *MarkdownTieredMemory) Clear(_ context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -800,7 +874,9 @@ func hasAnyMark(marks []string, set map[string]struct{}) bool {
 	return false
 }
 
-// Size returns the total number of short-term messages and long-term summary entries.
+// Size returns the number of messages stored under short-term/ and long-term/ only.
+// It does not count the virtual system message from AGENTS.md; use len(GetMemory(...)) when you need
+// the size of the context actually passed to the model (which may be Size plus one).
 func (m *MarkdownTieredMemory) Size() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -825,9 +901,12 @@ func (m *MarkdownTieredMemory) Size() int {
 	return count
 }
 
-// ToStrList converts all stored messages to text strings.
+// ToStrList converts messages returned by GetMemory to text strings (includes AGENTS.md when present; see Size).
 func (m *MarkdownTieredMemory) ToStrList() []string {
-	msgs := m.GetMessages()
+	msgs, err := m.GetMemory(context.Background(), "", "", false)
+	if err != nil {
+		return nil
+	}
 	out := make([]string, 0, len(msgs))
 	for _, msg := range msgs {
 		out = append(out, msg.GetTextContent())
