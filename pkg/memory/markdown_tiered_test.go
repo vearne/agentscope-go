@@ -118,6 +118,67 @@ func TestMarkdownTieredMemory_Marks(t *testing.T) {
 	}
 }
 
+func TestMarkdownTieredMemory_AgentsMD(t *testing.T) {
+	dir := t.TempDir()
+	mem, err := NewMarkdownTieredMemory(WithMarkdownBasePath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentsPath := filepath.Join(dir, agentsMDFilename)
+	if _, err := os.Stat(agentsPath); err != nil {
+		t.Fatalf("expected AGENTS.md created: %v", err)
+	}
+
+	ctx := context.Background()
+	if err := mem.Add(ctx, message.NewMsg("user", "hello", "user")); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := mem.GetMemory(ctx, "", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 1 {
+		t.Fatalf("empty AGENTS.md: expected 1 message, got %d", len(msgs))
+	}
+
+	content := "Always reply in Chinese. Prefer concise answers."
+	if err := os.WriteFile(agentsPath, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err = mem.GetMemory(ctx, "", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 2 {
+		t.Fatalf("expected system + user, got %d", len(msgs))
+	}
+	if msgs[0].Role != "system" || msgs[0].GetTextContent() != content {
+		t.Fatalf("unexpected system prompt: role=%q content=%q", msgs[0].Role, msgs[0].GetTextContent())
+	}
+	if src, _ := msgs[0].Metadata["source"].(string); src != agentsMDSourceMeta {
+		t.Fatalf("expected source %q, got %q", agentsMDSourceMeta, src)
+	}
+
+	strs := mem.ToStrList()
+	if len(strs) != 2 || strs[0] != content {
+		t.Fatalf("ToStrList: %v", strs)
+	}
+
+	if err := mem.Clear(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(agentsPath); err != nil {
+		t.Fatalf("Clear must keep AGENTS.md: %v", err)
+	}
+	msgs, err = mem.GetMemory(ctx, "", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 1 || msgs[0].GetTextContent() != content {
+		t.Fatalf("after clear expected only system prompt, got %+v", msgs)
+	}
+}
+
 func TestMarkdownTieredMemory_UpdateCompressedSummaryNoop(t *testing.T) {
 	dir := t.TempDir()
 	mem, err := NewMarkdownTieredMemory(WithMarkdownBasePath(dir))
