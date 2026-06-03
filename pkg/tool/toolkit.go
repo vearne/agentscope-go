@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/vearne/agentscope-go/pkg/backend"
 	"github.com/vearne/agentscope-go/pkg/model"
 )
 
@@ -25,10 +26,11 @@ type ToolGroup struct {
 }
 
 type Toolkit struct {
-	tools  map[string]*registeredTool
-	groups map[string]*ToolGroup
-	skills map[string]*AgentSkill
-	mu     sync.RWMutex
+	tools   map[string]*registeredTool
+	groups  map[string]*ToolGroup
+	skills  map[string]*AgentSkill
+	mu      sync.RWMutex
+	backend backend.Backend
 }
 
 func NewToolkit() *Toolkit {
@@ -197,4 +199,16 @@ func (t *Toolkit) Clear() {
 func (t *Toolkit) isGroupActive(group string) bool {
 	g, exists := t.groups[group]
 	return exists && g.Active
+}
+
+func (t *Toolkit) SetBackend(b backend.Backend) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.backend = b
+}
+
+func (t *Toolkit) GetBackend() backend.Backend {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.backend
 }

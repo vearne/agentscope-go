@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"github.com/vearne/agentscope-go/pkg/backend"
 	"github.com/vearne/agentscope-go/pkg/formatter"
 	"github.com/vearne/agentscope-go/pkg/memory"
 	"github.com/vearne/agentscope-go/pkg/model"
@@ -34,6 +35,16 @@ func WithDeepFormatter(f formatter.FormatterBase) DeepOption {
 
 func WithDeepToolkit(tk *tool.Toolkit) DeepOption {
 	return func(a *DeepAgent) { a.toolkit = tk }
+}
+
+func WithDeepBackend(b backend.Backend) DeepOption {
+	return func(a *DeepAgent) {
+		if a.toolkit == nil {
+			a.toolkit = tool.NewToolkit()
+		}
+		a.toolkit.SetBackend(b)
+		_ = tool.RegisterBackendTools(a.toolkit)
+	}
 }
 
 func WithDeepMaxIters(n int) DeepOption {

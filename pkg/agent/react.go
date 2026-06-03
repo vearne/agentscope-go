@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/vearne/agentscope-go/internal/utils"
+	"github.com/vearne/agentscope-go/pkg/backend"
 	"github.com/vearne/agentscope-go/pkg/formatter"
 	"github.com/vearne/agentscope-go/pkg/memory"
 	"github.com/vearne/agentscope-go/pkg/message"
@@ -158,6 +159,16 @@ func WithReActPreReply(h HookFunc) ReActOption {
 
 func WithReActPostReply(h HookFunc) ReActOption {
 	return func(a *ReActAgent) { a.hooks.postReply = append(a.hooks.postReply, h) }
+}
+
+func WithReActBackend(b backend.Backend) ReActOption {
+	return func(a *ReActAgent) {
+		if a.toolkit == nil {
+			a.toolkit = tool.NewToolkit()
+		}
+		a.toolkit.SetBackend(b)
+		_ = tool.RegisterBackendTools(a.toolkit)
+	}
 }
 
 func WithReActToolApproval(fn ToolApprovalFunc) ReActOption {
