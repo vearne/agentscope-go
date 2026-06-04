@@ -32,6 +32,7 @@ go run ./examples/hello
 | [deep_agent](./deep_agent) | DeepAgent with context compression, result offloading, and subagent delegation |
 | [multi_model](./multi_model) | Using OpenAI, Anthropic, and Gemini model providers |
 | [interrupt_agent](./interrupt_agent) | Interrupting a running agent with `Interrupt()` and graceful `HandleInterrupt()` |
+| [tool_approval](./tool_approval) | Human-in-the-loop: stdin prompt to approve, reject, or edit tool calls before execution |
 
 ### Workflow
 
@@ -98,6 +99,10 @@ export GEMINI_API_KEY="AIza..."
 ### Interrupt
 
 - **interrupt_agent** — Demonstrates how to interrupt a running agent from another goroutine using `Interrupt()`. Shows the graceful `HandleInterrupt()` response with `_is_interrupted` metadata, and that the agent can be reused after interruption.
+
+### Human-in-the-loop
+
+- **tool_approval** — Registers `WithReActToolApproval` with a stdin callback. Before `send_email` runs, you can approve, reject (with optional reason), or paste edited JSON arguments. The agent receives tool results or rejection messages and continues the ReAct loop.
 
 ### Pipelines
 
