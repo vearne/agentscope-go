@@ -27,6 +27,7 @@ go run ./examples/hello
 | 示例 | 说明 |
 |------|------|
 | [tool_usage](./tool_usage) | 工具注册：手动注册、反射注册（`RegisterFunc`）和内置工具 |
+| [backend](./backend) | Backend 抽象：内存/磁盘/Shell/组合路由，及文件系统 Agent 工具 |
 | [agent_skill](./agent_skill) | Agent 技能：注册 SKILL.md 目录、生成技能提示词、自定义模板 |
 | [session_persistence](./session_persistence) | 使用 JSON 文件会话保存和恢复 Agent 记忆 |
 | [deep_agent](./deep_agent) | DeepAgent：上下文压缩、结果卸载和子 Agent 委托 |
