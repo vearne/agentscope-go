@@ -60,6 +60,7 @@ func main() {
 		agent.WithDeepMaxContextTokens(128000),
 		agent.WithDeepOffloadThreshold(8000),
 		agent.WithDeepOffloadDir(".deepagent/offload"),
+		//agent.WithDeepToolApproval()
 	)
 	msg := agent.NewUserMsg("user",
 		"Research the following: What are the key differences between Go and Rust "+
