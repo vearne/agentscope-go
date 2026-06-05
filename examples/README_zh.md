@@ -31,6 +31,8 @@ go run ./examples/hello
 | [session_persistence](./session_persistence) | 使用 JSON 文件会话保存和恢复 Agent 记忆 |
 | [deep_agent](./deep_agent) | DeepAgent：上下文压缩、结果卸载和子 Agent 委托 |
 | [multi_model](./multi_model) | 同时使用 OpenAI、Anthropic、Gemini 模型提供商 |
+| [interrupt_agent](./interrupt_agent) | 使用 `Interrupt()` 中断运行中的 Agent，并通过 `HandleInterrupt()` 优雅收尾 |
+| [tool_approval](./tool_approval) | Human-in-the-loop：工具执行前在终端审批（批准 / 拒绝 / 修改参数） |
 
 ### 工作流
 
@@ -91,6 +93,10 @@ export GEMINI_API_KEY="AIza..."
 
 - **multi_model** — 演示使用不同模型提供商（OpenAI、Anthropic、Gemini）及其对应的 Formatter。未配置 API Key 的提供商会自动跳过。
 - **deep_agent** — DeepAgent 用于长时间运行的任务，支持自动上下文压缩（LLM 摘要或截断）、大结果卸载到磁盘、以及子 Agent 委托。
+
+### Human-in-the-loop
+
+- **tool_approval** — 通过 `WithReActToolApproval` 注册终端审批回调。`send_email` 执行前可在 stdin 选择批准、拒绝（可附原因）或粘贴修改后的 JSON 参数；Agent 根据工具结果或拒绝信息继续 ReAct 循环。
 
 ### 流水线
 
