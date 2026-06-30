@@ -27,6 +27,7 @@ go run ./examples/hello
 | Example | Description |
 |---------|-------------|
 | [tool_usage](./tool_usage) | Tool registration: manual, reflection-based (`RegisterFunc`), and built-in tools |
+| [backend](./backend) | Backend abstraction: memory/disk/shell/composite routing and filesystem agent tools |
 | [agent_skill](./agent_skill) | Agent skills: register SKILL.md directories, generate skill prompts, custom templates |
 | [session_persistence](./session_persistence) | Save and restore agent memory using JSON file sessions |
 | [deep_agent](./deep_agent) | DeepAgent with context compression, result offloading, and subagent delegation |
