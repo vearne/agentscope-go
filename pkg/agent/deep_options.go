@@ -86,3 +86,9 @@ func WithDeepPostReply(h HookFunc) DeepOption {
 func WithDeepToolApproval(fn ToolApprovalFunc) DeepOption {
 	return func(a *DeepAgent) { a.hooks.toolApproval = fn }
 }
+
+// WithDeepRubric attaches RubricMiddleware for LLM-as-a-judge self-evaluation.
+// Pass a rubric on invocation via msg.Metadata["rubric"] or NewUserMsgWithRubric.
+func WithDeepRubric(r *RubricMiddleware) DeepOption {
+	return func(a *DeepAgent) { a.rubric = r }
+}

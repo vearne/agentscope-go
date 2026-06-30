@@ -44,6 +44,9 @@ type DeepAgent struct {
 
 	hooks hooks
 
+	rubric      *RubricMiddleware
+	rubricState RubricState
+
 	interrupted atomic.Bool
 	cancelMu    sync.Mutex
 	cancelFunc  context.CancelFunc
@@ -142,12 +145,38 @@ func (a *DeepAgent) Reply(ctx context.Context, msg *message.Msg) (*message.Msg, 
 		a.cancelMu.Unlock()
 	}()
 
-	var resp *message.Msg
-	var err error
-	for i := 0; i < a.maxIters; i++ {
-		a.maybeCompressContext(ctx)
+	resp, err := a.runAgentLoop(ctx)
+	if err != nil {
+		if a.interrupted.Load() {
+			span.AddEvent("interrupted")
+			hResp, hErr := a.HandleInterrupt(ctx, msg)
+			if hErr != nil {
+				span.RecordError(hErr)
+				span.SetStatus(codes.Error, hErr.Error())
+				return nil, hErr
+			}
+			span.SetStatus(codes.Ok, "")
+			return hResp, nil
+		}
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		return nil, err
+	}
 
-		resp, err = a.thinkAndAct(ctx)
+	if a.interrupted.Load() {
+		span.AddEvent("interrupted")
+		hResp, hErr := a.HandleInterrupt(ctx, msg)
+		if hErr != nil {
+			span.RecordError(hErr)
+			span.SetStatus(codes.Error, hErr.Error())
+			return nil, hErr
+		}
+		span.SetStatus(codes.Ok, "")
+		return hResp, nil
+	}
+
+	if rubric := RubricFromMsg(msg); rubric != "" {
+		resp, err = a.runRubricLoop(ctx, rubric, resp)
 		if err != nil {
 			if a.interrupted.Load() {
 				span.AddEvent("interrupted")
@@ -163,22 +192,6 @@ func (a *DeepAgent) Reply(ctx context.Context, msg *message.Msg) (*message.Msg, 
 			span.RecordError(err)
 			span.SetStatus(codes.Error, err.Error())
 			return nil, err
-		}
-
-		if a.interrupted.Load() {
-			span.AddEvent("interrupted")
-			hResp, hErr := a.HandleInterrupt(ctx, msg)
-			if hErr != nil {
-				span.RecordError(hErr)
-				span.SetStatus(codes.Error, hErr.Error())
-				return nil, hErr
-			}
-			span.SetStatus(codes.Ok, "")
-			return hResp, nil
-		}
-
-		if !hasToolUse(resp) {
-			break
 		}
 	}
 
@@ -256,11 +269,46 @@ func (a *DeepAgent) ReplyStream(ctx context.Context, msg *message.Msg) (<-chan *
 			a.cancelMu.Unlock()
 		}()
 
-		var finalResp *message.Msg
-		for i := 0; i < a.maxIters; i++ {
-			a.maybeCompressContext(ctx)
+		finalResp, err := a.runAgentLoopStream(ctx, ch)
+		if err != nil {
+			if a.interrupted.Load() {
+				span.AddEvent("interrupted")
+				hResp, hErr := a.HandleInterrupt(ctx, msg)
+				if hErr != nil {
+					span.RecordError(hErr)
+					span.SetStatus(codes.Error, hErr.Error())
+					return
+				}
+				ch <- hResp
+				for _, h := range a.hooks.postReply {
+					h(ctx, a, msg, hResp)
+				}
+				span.SetStatus(codes.Ok, "")
+				return
+			}
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+			return
+		}
 
-			resp, err := a.thinkAndActStream(ctx, ch)
+		if a.interrupted.Load() {
+			span.AddEvent("interrupted")
+			hResp, hErr := a.HandleInterrupt(ctx, msg)
+			if hErr != nil {
+				span.RecordError(hErr)
+				span.SetStatus(codes.Error, hErr.Error())
+				return
+			}
+			ch <- hResp
+			for _, h := range a.hooks.postReply {
+				h(ctx, a, msg, hResp)
+			}
+			span.SetStatus(codes.Ok, "")
+			return
+		}
+
+		if rubric := RubricFromMsg(msg); rubric != "" {
+			finalResp, err = a.runRubricLoop(ctx, rubric, finalResp)
 			if err != nil {
 				if a.interrupted.Load() {
 					span.AddEvent("interrupted")
@@ -280,27 +328,6 @@ func (a *DeepAgent) ReplyStream(ctx context.Context, msg *message.Msg) (<-chan *
 				span.RecordError(err)
 				span.SetStatus(codes.Error, err.Error())
 				return
-			}
-
-			if a.interrupted.Load() {
-				span.AddEvent("interrupted")
-				hResp, hErr := a.HandleInterrupt(ctx, msg)
-				if hErr != nil {
-					span.RecordError(hErr)
-					span.SetStatus(codes.Error, hErr.Error())
-					return
-				}
-				ch <- hResp
-				for _, h := range a.hooks.postReply {
-					h(ctx, a, msg, hResp)
-				}
-				span.SetStatus(codes.Ok, "")
-				return
-			}
-
-			finalResp = resp
-			if !hasToolUse(resp) {
-				break
 			}
 		}
 
