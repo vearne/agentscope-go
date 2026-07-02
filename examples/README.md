@@ -31,6 +31,7 @@ go run ./examples/hello
 | [agent_skill](./agent_skill) | Agent skills: register SKILL.md directories, generate skill prompts, custom templates |
 | [session_persistence](./session_persistence) | Save and restore agent memory using JSON file sessions |
 | [deep_agent](./deep_agent) | DeepAgent with context compression, result offloading, and subagent delegation |
+| [rubric](./rubric) | RubricMiddleware: LLM-as-a-judge self-evaluation with revision loops on DeepAgent |
 | [multi_model](./multi_model) | Using OpenAI, Anthropic, and Gemini model providers |
 | [interrupt_agent](./interrupt_agent) | Interrupting a running agent with `Interrupt()` and graceful `HandleInterrupt()` |
 | [tool_approval](./tool_approval) | Human-in-the-loop: stdin prompt to approve, reject, or edit tool calls before execution |
@@ -96,6 +97,7 @@ export GEMINI_API_KEY="AIza..."
 
 - **multi_model** — Demonstrates using different model providers (OpenAI, Anthropic, Gemini) with their respective formatters. Skips providers without API keys.
 - **deep_agent** — DeepAgent for long-running tasks with automatic context compression (LLM summarization or truncation), large result offloading to disk, and subagent delegation to independent workers.
+- **rubric** — Attach `RubricMiddleware` to DeepAgent. Pass criteria via `NewUserMsgWithRubric` or `msg.Metadata["rubric"]`. A grader model evaluates the transcript and loops until satisfied or `max_iterations` is reached.
 
 ### Interrupt
 

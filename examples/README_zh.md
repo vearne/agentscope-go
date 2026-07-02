@@ -31,6 +31,7 @@ go run ./examples/hello
 | [agent_skill](./agent_skill) | Agent 技能：注册 SKILL.md 目录、生成技能提示词、自定义模板 |
 | [session_persistence](./session_persistence) | 使用 JSON 文件会话保存和恢复 Agent 记忆 |
 | [deep_agent](./deep_agent) | DeepAgent：上下文压缩、结果卸载和子 Agent 委托 |
+| [rubric](./rubric) | RubricMiddleware：DeepAgent 上的 LLM 评判自评与修订循环 |
 | [multi_model](./multi_model) | 同时使用 OpenAI、Anthropic、Gemini 模型提供商 |
 | [interrupt_agent](./interrupt_agent) | 使用 `Interrupt()` 中断运行中的 Agent，并通过 `HandleInterrupt()` 优雅收尾 |
 | [tool_approval](./tool_approval) | Human-in-the-loop：工具执行前在终端审批（批准 / 拒绝 / 修改参数） |
@@ -94,6 +95,7 @@ export GEMINI_API_KEY="AIza..."
 
 - **multi_model** — 演示使用不同模型提供商（OpenAI、Anthropic、Gemini）及其对应的 Formatter。未配置 API Key 的提供商会自动跳过。
 - **deep_agent** — DeepAgent 用于长时间运行的任务，支持自动上下文压缩（LLM 摘要或截断）、大结果卸载到磁盘、以及子 Agent 委托。
+- **rubric** — 为 DeepAgent 挂载 `RubricMiddleware`。通过 `NewUserMsgWithRubric` 或 `msg.Metadata["rubric"]` 传入评判标准；评判模型检查对话记录，未达标时注入修订反馈并循环，直到满足标准或达到 `max_iterations`。
 
 ### Human-in-the-loop
 
