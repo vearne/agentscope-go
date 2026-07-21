@@ -28,7 +28,7 @@ go run ./examples/hello
 |------|------|
 | [tool_usage](./tool_usage) | 工具注册：手动注册、反射注册（`RegisterFunc`）和内置工具 |
 | [backend](./backend) | Backend 抽象：内存/磁盘/Shell/组合路由，及文件系统 Agent 工具 |
-| [agent_skill](./agent_skill) | Agent 技能：注册 SKILL.md 目录、生成技能提示词、自定义模板 |
+| [agent_skill](./agent_skill) | Agent 技能：注册 SKILL.md、生成提示词并注入 ReActAgent 系统提示词 |
 | [session_persistence](./session_persistence) | 使用 JSON 文件会话保存和恢复 Agent 记忆 |
 | [deep_agent](./deep_agent) | DeepAgent：上下文压缩、结果卸载和子 Agent 委托 |
 | [rubric](./rubric) | RubricMiddleware：DeepAgent 上的 LLM 评判自评与修订循环 |
@@ -83,9 +83,9 @@ export GEMINI_API_KEY="AIza..."
   - 内置工具（`RegisterShellTool`、`RegisterPrintTool`）
 - **agent_skill** — 演示 Agent 技能系统：
   - 从 SKILL.md 目录注册技能（YAML Front Matter 格式）
-  - 生成技能提示词用于 Agent 系统提示词（`GetAgentSkillPrompt`）
-  - 移除技能、使用自定义模板
-  - 无需 API Key（独立运行）
+  - 生成技能提示词（`GetAgentSkillPrompt`）并通过 `WithReActSystemPrompt` 注入
+  - 使用 `RegisterAgentSkillWithTools`，让模型可用 `view_text_file` 按需读取 `SKILL.md`
+  - Part 1（Toolkit API）无需 API Key；Part 2（在线 ReActAgent）在设置 `OPENAI_API_KEY` 时运行
 
 ### 会话持久化
 

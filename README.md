@@ -191,29 +191,36 @@ Use the `execute_shell` tool to fetch weather data:
 ```go
 tk := tool.NewToolkit()
 
-// Register a skill from a directory containing SKILL.md
-tk.RegisterAgentSkill("./weather_skill")
-tk.RegisterAgentSkill("./code_review_skill")
+// Register skills; WithTools also adds view_text_file so the model can read SKILL.md
+tk.RegisterAgentSkillWithTools("./weather_skill")
+tk.RegisterAgentSkillWithTools("./code_review_skill")
+tool.RegisterShellTool(tk) // weather_skill instructions use execute_shell
 
 // List registered skills
 for _, s := range tk.GetAgentSkills() {
     fmt.Printf("  - %s: %s\n", s.Name, s.Description)
 }
 
-// Generate a skill prompt for injection into agent system prompts
-prompt := tk.GetAgentSkillPrompt()
+// Inject the skill catalog into the agent system prompt (not the full SKILL.md body)
+sysPrompt := "You are a helpful assistant.\n\n" + tk.GetAgentSkillPrompt()
+a := agent.NewReActAgent(
+    agent.WithReActName("Friday"),
+    agent.WithReActModel(m),
+    agent.WithReActFormatter(f),
+    agent.WithReActMemory(memory.NewInMemoryMemory()),
+    agent.WithReActToolkit(tk),
+    agent.WithReActSystemPrompt(sysPrompt),
+)
 
-// Use custom templates for the prompt
-customPrompt := tk.GetAgentSkillPromptWithTemplate(
+// Optional: custom prompt templates / remove by name
+_ = tk.GetAgentSkillPromptWithTemplate(
     "# Available Skills\nUse these skills to assist the user.",
     "- **%s**: %s (see %s/SKILL.md)",
 )
-
-// Remove a skill by name
 tk.RemoveAgentSkill("Weather Query")
 ```
 
-The generated prompt instructs the LLM about available skills and how to access their detailed instructions. You can inject the prompt into your agent's system prompt via `WithReActSystemPrompt()`.
+Only the skill catalog (name, description, path) is injected into the system prompt. The full `SKILL.md` body is loaded later when the model calls `view_text_file`. See `examples/agent_skill` for a runnable demo.
 
 ### Pipelines
 
@@ -337,7 +344,7 @@ See the [examples directory](./examples/) for complete, runnable examples:
 | [react_agent](./examples/react_agent) | ReAct agent with tool usage (calculator, weather) |
 | [streaming](./examples/streaming) | Streaming model responses with SSE |
 | [tool_usage](./examples/tool_usage) | Tool registration methods: manual, reflection, built-in |
-| [agent_skill](./examples/agent_skill) | Agent skills: register SKILL.md directories, generate skill prompts, custom templates |
+| [agent_skill](./examples/agent_skill) | Agent skills: register SKILL.md, generate prompts, inject into ReActAgent |
 | [session_persistence](./examples/session_persistence) | Save/restore agent memory via JSON session |
 | [multi_model](./examples/multi_model) | Using OpenAI, Anthropic, and Gemini providers |
 | [multi_agent](./examples/multi_agent) | Sequential pipeline and ChatRoom |

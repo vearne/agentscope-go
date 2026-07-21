@@ -28,7 +28,7 @@ go run ./examples/hello
 |---------|-------------|
 | [tool_usage](./tool_usage) | Tool registration: manual, reflection-based (`RegisterFunc`), and built-in tools |
 | [backend](./backend) | Backend abstraction: memory/disk/shell/composite routing and filesystem agent tools |
-| [agent_skill](./agent_skill) | Agent skills: register SKILL.md directories, generate skill prompts, custom templates |
+| [agent_skill](./agent_skill) | Agent skills: register SKILL.md, generate prompts, inject into ReActAgent system prompt |
 | [session_persistence](./session_persistence) | Save and restore agent memory using JSON file sessions |
 | [deep_agent](./deep_agent) | DeepAgent with context compression, result offloading, and subagent delegation |
 | [rubric](./rubric) | RubricMiddleware: LLM-as-a-judge self-evaluation with revision loops on DeepAgent |
@@ -85,9 +85,9 @@ export GEMINI_API_KEY="AIza..."
   - Built-in tools (`RegisterShellTool`, `RegisterPrintTool`)
 - **agent_skill** — Demonstrates the agent skill system:
   - Register skills from SKILL.md directories with YAML front matter
-  - Generate skill prompts for agent system prompts (`GetAgentSkillPrompt`)
-  - Remove skills and use custom templates
-  - No API key required (standalone demo)
+  - Generate skill prompts (`GetAgentSkillPrompt`) and inject via `WithReActSystemPrompt`
+  - Use `RegisterAgentSkillWithTools` so the model can read `SKILL.md` with `view_text_file`
+  - Part 1 (Toolkit API) needs no API key; Part 2 (live ReActAgent) runs when `OPENAI_API_KEY` is set
 
 ### Persistence
 

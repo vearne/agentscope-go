@@ -190,29 +190,36 @@ description: 查询任意城市的当前天气状况。
 ```go
 tk := tool.NewToolkit()
 
-// 从包含 SKILL.md 的目录注册技能
-tk.RegisterAgentSkill("./weather_skill")
-tk.RegisterAgentSkill("./code_review_skill")
+// 注册技能；WithTools 会同时注册 view_text_file，供模型按需读取 SKILL.md
+tk.RegisterAgentSkillWithTools("./weather_skill")
+tk.RegisterAgentSkillWithTools("./code_review_skill")
+tool.RegisterShellTool(tk) // weather_skill 的说明里会用到 execute_shell
 
 // 列出已注册的技能
 for _, s := range tk.GetAgentSkills() {
     fmt.Printf("  - %s: %s\n", s.Name, s.Description)
 }
 
-// 生成技能提示词，用于注入 Agent 系统提示词
-prompt := tk.GetAgentSkillPrompt()
+// 将技能目录（不是完整 SKILL.md 正文）注入 Agent 系统提示词
+sysPrompt := "你是一个有用的助手。\n\n" + tk.GetAgentSkillPrompt()
+a := agent.NewReActAgent(
+    agent.WithReActName("Friday"),
+    agent.WithReActModel(m),
+    agent.WithReActFormatter(f),
+    agent.WithReActMemory(memory.NewInMemoryMemory()),
+    agent.WithReActToolkit(tk),
+    agent.WithReActSystemPrompt(sysPrompt),
+)
 
-// 使用自定义模板生成提示词
-customPrompt := tk.GetAgentSkillPromptWithTemplate(
+// 可选：自定义提示词模板 / 按名称移除
+_ = tk.GetAgentSkillPromptWithTemplate(
     "# 可用技能\n使用这些技能来辅助用户。",
     "- **%s**: %s（参见 %s/SKILL.md）",
 )
-
-// 按名称移除技能
 tk.RemoveAgentSkill("Weather Query")
 ```
 
-生成的提示词会告知 LLM 可用的技能以及如何访问其详细指令。你可以通过 `WithReActSystemPrompt()` 将提示词注入到 Agent 的系统提示词中。
+注入系统提示词的只是技能目录（名称、描述、路径）；完整 `SKILL.md` 正文由模型稍后通过 `view_text_file` 按需读取。可运行示例见 `examples/agent_skill`。
 
 ### 流水线
 
@@ -336,7 +343,7 @@ message.NewThinkingBlock("让我一步步思考...")
 | [react_agent](./examples/react_agent) | ReAct Agent 搭配工具使用（计算器、天气查询） |
 | [streaming](./examples/streaming) | 通过 SSE 流式输出模型响应 |
 | [tool_usage](./examples/tool_usage) | 工具注册方式：手动、反射、内置 |
-| [agent_skill](./examples/agent_skill) | Agent 技能：注册 SKILL.md 目录、生成技能提示词、自定义模板 |
+| [agent_skill](./examples/agent_skill) | Agent 技能：注册 SKILL.md 目录、生成技能提示词并注入 ReActAgent |
 | [session_persistence](./examples/session_persistence) | 使用 JSON 会话保存/恢复 Agent 记忆 |
 | [multi_model](./examples/multi_model) | 同时使用 OpenAI、Anthropic、Gemini 模型提供商 |
 | [multi_agent](./examples/multi_agent) | 顺序流水线和 ChatRoom 多 Agent 对话 |
