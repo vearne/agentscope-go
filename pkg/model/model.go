@@ -42,6 +42,9 @@ type CallOption struct {
 
 	// 用户标识
 	User *string
+
+	// 透传到请求体的额外字段（如 DeepSeek thinking 等）
+	ExtraBody map[string]interface{}
 }
 
 // ResponseFormat defines the response format for OpenAI API
@@ -66,6 +69,9 @@ type ModelConfig struct {
 
 	// 用户标识
 	User *string
+
+	// 透传到请求体的额外字段（如 DeepSeek thinking 等）
+	ExtraBody map[string]interface{}
 }
 
 type ToolSchema struct {

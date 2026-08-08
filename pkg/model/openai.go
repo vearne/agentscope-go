@@ -132,6 +132,15 @@ func WithUser(user string) OpenAIModelOption {
 	}
 }
 
+func WithExtraBody(extra map[string]interface{}) OpenAIModelOption {
+	return func(m *OpenAIChatModel) {
+		if m.config == nil {
+			m.config = &ModelConfig{}
+		}
+		m.config.ExtraBody = extra
+	}
+}
+
 func (m *OpenAIChatModel) Call(ctx context.Context, messages []FormattedMessage, opts ...CallOption) (*ChatResponse, error) {
 	opt := m.mergeOpts(opts)
 	if opt.ToolChoice != "" {
@@ -363,6 +372,14 @@ func (m *OpenAIChatModel) buildRequestBody(messages []FormattedMessage, opt Call
 	}
 	if opt.ToolChoice != "" {
 		body["tool_choice"] = formatOpenAIToolChoice(opt.ToolChoice)
+	}
+
+	if m.config.ExtraBody != nil {
+		for k, v := range m.config.ExtraBody {
+			if _, exists := body[k]; !exists {
+				body[k] = v
+			}
+		}
 	}
 
 	return body
