@@ -46,6 +46,9 @@ pkg/
 ├── a2a/         # Agent-to-Agent HTTP protocol (server/client/bus)
 ├── module/      # Thread-safe key-value state store
 ├── studio/      # Studio UI integration (real-time message forwarding)
+├── mcp/         # MCP client (stdio / Streamable HTTP / SSE) → Toolkit
+├── embedding/   # EmbeddingModel — OpenAI-compatible, Gemini
+├── rag/         # Chunker, VectorStore, KnowledgeBase, retrieve tool, RAG middleware
 ├── tracing/     # OpenTelemetry OTLP gRPC/HTTP exporters
 internal/
 └── utils/       # ShortUUID, TimestampID

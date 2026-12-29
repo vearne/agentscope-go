@@ -21,6 +21,11 @@
 - **多模态消息** — 支持文本、思考、工具调用/结果、图片、音频和视频等内容块
 - **状态管理** — 线程安全的键值状态模块，用于在 Agent 间共享数据
 - **Agent 技能（Skill）** — 从 `SKILL.md` 目录加载专用指令集（含 YAML 前置元数据），动态生成技能提示词注入 Agent 系统提示词
+- **MCP 客户端** — 通过 stdio、Streamable HTTP 或 SSE 连接 MCP 服务，并把远端工具注册进 Toolkit（`pkg/mcp`）
+- **结构化输出** — `ReActAgent.ReplyStructured(ctx, msg, &out)` 从 Go struct 生成 JSON Schema，并把模型结果解码回 struct
+- **中间件** — 可组合的 reply / 模型调用 / 工具调用拦截器，内置 Token 预算、模型路由、模型降级
+- **Embedding 与 RAG** — OpenAI 兼容（OpenAI、DashScope、Ollama 等）与 Gemini 向量模型；切块、内存向量库、知识库、检索工具和 RAG 中间件（`pkg/embedding`、`pkg/rag`）
+- **更多模型厂商** — DeepSeek、DashScope（通义千问）、Moonshot（Kimi）、智谱（GLM）、MiniMax、火山引擎（豆包）、xAI（Grok）、Ollama 预设，以及 OpenAI Responses API
 
 ## 安装
 
@@ -85,6 +90,9 @@ pkg/
 ├── session/     # 会话持久化（JSON、Redis）
 ├── a2a/         # Agent-to-Agent 协议（HTTP 服务端/客户端/总线）
 ├── module/      # 状态管理
+├── mcp/         # MCP 客户端（stdio / Streamable HTTP / SSE）
+├── embedding/   # 向量模型（OpenAI 兼容、Gemini）
+├── rag/         # 切块、向量库、知识库、RAG 中间件
 └── tracing/     # OpenTelemetry 链路追踪
 ```
 

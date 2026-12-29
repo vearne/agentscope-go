@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"time"
 )
 
 type RegisterOption struct {
@@ -86,8 +87,26 @@ func extractFuncName(ft reflect.Type) string {
 	return toSnakeCase(name)
 }
 
+// SchemaFor returns the JSON Schema of v's type. v may be a value, a pointer,
+// or a reflect.Type. Struct fields honor the `json`, `description` and
+// `enum` (comma-separated) tags; fields without `omitempty` are required.
+func SchemaFor(v interface{}) map[string]interface{} {
+	t, ok := v.(reflect.Type)
+	if !ok {
+		t = reflect.TypeOf(v)
+	}
+	if t == nil {
+		return map[string]interface{}{"type": "object"}
+	}
+	return buildSchemaFromStruct(t)
+}
+
 func buildSchemaFromStruct(t reflect.Type) map[string]interface{} {
-	if t.Kind() == reflect.Ptr {
+	return buildStructSchema(t, map[reflect.Type]bool{})
+}
+
+func buildStructSchema(t reflect.Type, visiting map[reflect.Type]bool) map[string]interface{} {
+	if t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
 	if t.Kind() != reflect.Struct {
@@ -95,12 +114,20 @@ func buildSchemaFromStruct(t reflect.Type) map[string]interface{} {
 			"type": "object",
 		}
 	}
+	if visiting[t] {
+		return map[string]interface{}{"type": "object"}
+	}
+	visiting[t] = true
+	defer delete(visiting, t)
 
 	properties := make(map[string]interface{})
 	required := make([]string, 0)
 
 	for i := 0; i < t.NumField(); i++ {
 		field := t.Field(i)
+		if !field.IsExported() {
+			continue
+		}
 		jsonTag := field.Tag.Get("json")
 		if jsonTag == "-" {
 			continue
@@ -114,12 +141,16 @@ func buildSchemaFromStruct(t reflect.Type) map[string]interface{} {
 			}
 		}
 
-		desc := field.Tag.Get("description")
-		prop := map[string]interface{}{
-			"type": goTypeToJSONType(field.Type),
-		}
-		if desc != "" {
+		prop := buildTypeSchema(field.Type, visiting)
+		if desc := field.Tag.Get("description"); desc != "" {
 			prop["description"] = desc
+		}
+		if enum := field.Tag.Get("enum"); enum != "" {
+			var values []interface{}
+			for _, e := range strings.Split(enum, ",") {
+				values = append(values, strings.TrimSpace(e))
+			}
+			prop["enum"] = values
 		}
 		properties[fieldName] = prop
 
@@ -139,14 +170,47 @@ func buildSchemaFromStruct(t reflect.Type) map[string]interface{} {
 	return schema
 }
 
+var timeType = reflect.TypeOf(time.Time{})
+
+func buildTypeSchema(t reflect.Type, visiting map[reflect.Type]bool) map[string]interface{} {
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t == timeType {
+		return map[string]interface{}{"type": "string", "format": "date-time"}
+	}
+	switch t.Kind() {
+	case reflect.Struct:
+		return buildStructSchema(t, visiting)
+	case reflect.Slice, reflect.Array:
+		if t.Elem().Kind() == reflect.Uint8 {
+			return map[string]interface{}{"type": "string"}
+		}
+		return map[string]interface{}{
+			"type":  "array",
+			"items": buildTypeSchema(t.Elem(), visiting),
+		}
+	case reflect.Map:
+		return map[string]interface{}{
+			"type":                 "object",
+			"additionalProperties": buildTypeSchema(t.Elem(), visiting),
+		}
+	case reflect.Interface:
+		return map[string]interface{}{}
+	default:
+		return map[string]interface{}{"type": goTypeToJSONType(t)}
+	}
+}
+
 func goTypeToJSONType(t reflect.Type) string {
-	if t.Kind() == reflect.Ptr {
+	if t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
 	switch t.Kind() {
 	case reflect.String:
 		return "string"
-	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
 		return "integer"
 	case reflect.Float32, reflect.Float64:
 		return "number"

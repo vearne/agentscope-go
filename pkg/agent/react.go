@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/vearne/agentscope-go/pkg/tracing"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 )
 
 const defaultMaxIters = 10
@@ -175,16 +177,22 @@ func WithReActToolApproval(fn ToolApprovalFunc) ReActOption {
 	return func(a *ReActAgent) { a.hooks.toolApproval = fn }
 }
 
+// WithReActMiddleware appends middlewares; the first registered is the outermost.
+func WithReActMiddleware(mws ...Middleware) ReActOption {
+	return func(a *ReActAgent) { a.middlewares = append(a.middlewares, mws...) }
+}
+
 type ReActAgent struct {
-	id        string
-	name      string
-	sysPrompt string
-	model     model.ChatModelBase
-	mem       memory.MemoryBase
-	fmt       formatter.FormatterBase
-	toolkit   *tool.Toolkit
-	maxIters  int
-	hooks     hooks
+	id          string
+	name        string
+	sysPrompt   string
+	model       model.ChatModelBase
+	mem         memory.MemoryBase
+	fmt         formatter.FormatterBase
+	toolkit     *tool.Toolkit
+	maxIters    int
+	hooks       hooks
+	middlewares []Middleware
 
 	interrupted atomic.Bool
 	cancelMu    sync.Mutex
@@ -222,6 +230,30 @@ func (a *ReActAgent) Memory() memory.MemoryBase {
 }
 
 func (a *ReActAgent) Reply(ctx context.Context, msg *message.Msg) (*message.Msg, error) {
+	return a.reply(ctx, msg, nil)
+}
+
+// ReplyStructured runs the ReAct loop and requires the model to finish by
+// calling the generate_response tool whose schema is derived from out, which
+// must be a pointer to a struct. On success out is populated and the returned
+// message carries the raw output under metadata["structured_output"]. If the
+// reply is interrupted, the interrupt message is returned and out is untouched.
+func (a *ReActAgent) ReplyStructured(ctx context.Context, msg *message.Msg, out interface{}) (*message.Msg, error) {
+	so, err := newStructuredState(out)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := a.reply(ctx, msg, so)
+	if err != nil {
+		return nil, err
+	}
+	if so.done {
+		reflect.ValueOf(out).Elem().Set(so.value.Elem())
+	}
+	return resp, nil
+}
+
+func (a *ReActAgent) reply(ctx context.Context, msg *message.Msg, so *structuredState) (*message.Msg, error) {
 	ctx, span := tracing.StartSpan(ctx, "invoke_agent "+a.name, tracingAttributes(
 		attribute.String("gen_ai.operation.name", "invoke_agent"),
 		attribute.String("gen_ai.agent.name", a.name),
@@ -232,32 +264,33 @@ func (a *ReActAgent) Reply(ctx context.Context, msg *message.Msg) (*message.Msg,
 		span.SetAttributes(spanInputAttrsOnly([]*message.Msg{msg})...)
 	}
 
+	ctx = withReplyScope(ctx, so)
+	handler := chainReply(a.middlewares, a, func(ctx context.Context, msg *message.Msg) (*message.Msg, error) {
+		return a.replyCore(ctx, msg, so)
+	})
+	resp, err := handler(ctx, msg)
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		return nil, err
+	}
+
+	if resp != nil {
+		span.SetAttributes(spanOutputAttrsOnly([]*message.Msg{resp})...)
+	}
+	span.SetStatus(codes.Ok, "")
+	return resp, nil
+}
+
+func (a *ReActAgent) replyCore(ctx context.Context, msg *message.Msg, so *structuredState) (*message.Msg, error) {
+	span := trace.SpanFromContext(ctx)
+
 	for _, h := range a.hooks.preReply {
 		h(ctx, a, msg, nil)
 	}
 
-	if msg != nil {
-		if err := a.mem.Add(ctx, msg); err != nil {
-			span.RecordError(err)
-			span.SetStatus(codes.Error, err.Error())
-			return nil, fmt.Errorf("add message to memory: %w", err)
-		}
-	}
-
-	if a.sysPrompt != "" {
-		sysMsg := message.NewMsg("system", a.sysPrompt, "system")
-		existing := a.mem.GetMessages()
-		restored := append([]*message.Msg{sysMsg}, existing...)
-		if err := a.mem.Clear(ctx); err != nil {
-			span.RecordError(err)
-			span.SetStatus(codes.Error, err.Error())
-			return nil, fmt.Errorf("clear memory: %w", err)
-		}
-		if err := a.mem.Add(ctx, restored...); err != nil {
-			span.RecordError(err)
-			span.SetStatus(codes.Error, err.Error())
-			return nil, fmt.Errorf("add messages to memory: %w", err)
-		}
+	if err := a.prepareMemory(ctx, msg); err != nil {
+		return nil, err
 	}
 
 	a.interrupted.Store(false)
@@ -277,61 +310,76 @@ func (a *ReActAgent) Reply(ctx context.Context, msg *message.Msg) (*message.Msg,
 	var err error
 	for i := 0; i < a.maxIters; i++ {
 		resp, err = a.thinkAndAct(ctx)
+		if a.interrupted.Load() {
+			span.AddEvent("interrupted")
+			return a.HandleInterrupt(ctx, msg)
+		}
 		if err != nil {
-			if a.interrupted.Load() {
-				span.AddEvent("interrupted")
-				hResp, hErr := a.HandleInterrupt(ctx, msg)
-				if hErr != nil {
-					span.RecordError(hErr)
-					span.SetStatus(codes.Error, hErr.Error())
-					return nil, hErr
-				}
-				span.SetStatus(codes.Ok, "")
-				return hResp, nil
-			}
-			span.RecordError(err)
-			span.SetStatus(codes.Error, err.Error())
 			return nil, err
 		}
 
-		if a.interrupted.Load() {
-			span.AddEvent("interrupted")
-			hResp, hErr := a.HandleInterrupt(ctx, msg)
-			if hErr != nil {
-				span.RecordError(hErr)
-				span.SetStatus(codes.Error, hErr.Error())
-				return nil, hErr
+		if so != nil {
+			if so.done {
+				break
 			}
-			span.SetStatus(codes.Ok, "")
-			return hResp, nil
+			if !hasToolUse(resp) {
+				so.force = true
+			}
+			continue
 		}
-
 		if !hasToolUse(resp) {
 			break
+		}
+	}
+
+	if so != nil {
+		if !so.done {
+			return nil, fmt.Errorf("structured output not generated within %d iterations", a.maxIters)
+		}
+		resp = so.finalMsg(a.name, resp)
+		if err := a.mem.Add(ctx, resp); err != nil {
+			return nil, fmt.Errorf("add structured output message: %w", err)
 		}
 	}
 
 	for _, h := range a.hooks.postReply {
 		h(ctx, a, msg, resp)
 	}
+	return resp, nil
+}
 
-	if resp != nil {
-		span.SetAttributes(spanOutputAttrsOnly([]*message.Msg{resp})...)
+// prepareMemory stores the incoming message and keeps the system prompt first.
+func (a *ReActAgent) prepareMemory(ctx context.Context, msg *message.Msg) error {
+	if msg != nil {
+		if err := a.mem.Add(ctx, msg); err != nil {
+			return fmt.Errorf("add message to memory: %w", err)
+		}
 	}
 
-	span.SetStatus(codes.Ok, "")
-	return resp, nil
+	if a.sysPrompt != "" {
+		sysMsg := message.NewMsg("system", a.sysPrompt, "system")
+		existing := a.mem.GetMessages()
+		restored := append([]*message.Msg{sysMsg}, existing...)
+		if err := a.mem.Clear(ctx); err != nil {
+			return fmt.Errorf("clear memory: %w", err)
+		}
+		if err := a.mem.Add(ctx, restored...); err != nil {
+			return fmt.Errorf("add messages to memory: %w", err)
+		}
+	}
+	return nil
 }
 
 // ReplyStream returns a channel that streams response messages progressively.
 // Each message sent through the channel represents an incremental update of the response.
 // The channel is closed when the response is complete or an error occurs.
-// If an error occurs, the last message sent will have an error indicator in metadata.
+// Model and tool middlewares apply; reply middlewares do not.
 func (a *ReActAgent) ReplyStream(ctx context.Context, msg *message.Msg) (<-chan *message.Msg, error) {
 	ctx, span := tracing.StartSpan(ctx, "invoke_agent "+a.name, tracingAttributes(
 		attribute.String("gen_ai.operation.name", "invoke_agent"),
 		attribute.String("gen_ai.agent.name", a.name),
 	)...)
+	ctx = withReplyScope(ctx, nil)
 
 	if msg != nil {
 		span.SetAttributes(spanInputAttrsOnly([]*message.Msg{msg})...)
@@ -341,31 +389,11 @@ func (a *ReActAgent) ReplyStream(ctx context.Context, msg *message.Msg) (<-chan 
 		h(ctx, a, msg, nil)
 	}
 
-	if msg != nil {
-		if err := a.mem.Add(ctx, msg); err != nil {
-			span.RecordError(err)
-			span.SetStatus(codes.Error, err.Error())
-			span.End()
-			return nil, fmt.Errorf("add message to memory: %w", err)
-		}
-	}
-
-	if a.sysPrompt != "" {
-		sysMsg := message.NewMsg("system", a.sysPrompt, "system")
-		existing := a.mem.GetMessages()
-		restored := append([]*message.Msg{sysMsg}, existing...)
-		if err := a.mem.Clear(ctx); err != nil {
-			span.RecordError(err)
-			span.SetStatus(codes.Error, err.Error())
-			span.End()
-			return nil, fmt.Errorf("clear memory: %w", err)
-		}
-		if err := a.mem.Add(ctx, restored...); err != nil {
-			span.RecordError(err)
-			span.SetStatus(codes.Error, err.Error())
-			span.End()
-			return nil, fmt.Errorf("add messages to memory: %w", err)
-		}
+	if err := a.prepareMemory(ctx, msg); err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		span.End()
+		return nil, err
 	}
 
 	a.interrupted.Store(false)
@@ -389,27 +417,6 @@ func (a *ReActAgent) ReplyStream(ctx context.Context, msg *message.Msg) (<-chan 
 		var finalResp *message.Msg
 		for i := 0; i < a.maxIters; i++ {
 			resp, err := a.thinkAndActStream(ctx, ch)
-			if err != nil {
-				if a.interrupted.Load() {
-					span.AddEvent("interrupted")
-					hResp, hErr := a.HandleInterrupt(ctx, msg)
-					if hErr != nil {
-						span.RecordError(hErr)
-						span.SetStatus(codes.Error, hErr.Error())
-						return
-					}
-					ch <- hResp
-					for _, h := range a.hooks.postReply {
-						h(ctx, a, msg, hResp)
-					}
-					span.SetStatus(codes.Ok, "")
-					return
-				}
-				span.RecordError(err)
-				span.SetStatus(codes.Error, err.Error())
-				return
-			}
-
 			if a.interrupted.Load() {
 				span.AddEvent("interrupted")
 				hResp, hErr := a.HandleInterrupt(ctx, msg)
@@ -423,6 +430,11 @@ func (a *ReActAgent) ReplyStream(ctx context.Context, msg *message.Msg) (<-chan 
 					h(ctx, a, msg, hResp)
 				}
 				span.SetStatus(codes.Ok, "")
+				return
+			}
+			if err != nil {
+				span.RecordError(err)
+				span.SetStatus(codes.Error, err.Error())
 				return
 			}
 
@@ -452,209 +464,30 @@ func (a *ReActAgent) Observe(ctx context.Context, msg *message.Msg) error {
 	return nil
 }
 
-// thinkAndAct executes a single iteration of the ReAct loop:
-//  1. Format the conversation history from memory into a provider-specific request
-//  2. Call the LLM to get a response (with optional tool schemas)
-//  3. If the LLM requests tool calls, execute each tool and collect results into memory
-//
-// The caller (Reply loop) decides whether to iterate again based on whether tool results
-// were produced. This function only handles one think-and-act step.
+func (a *ReActAgent) runner() *stepRunner {
+	return &stepRunner{
+		agent:        a,
+		name:         a.name,
+		model:        a.model,
+		fmt:          a.fmt,
+		mem:          a.mem,
+		toolkit:      a.toolkit,
+		toolApproval: a.hooks.toolApproval,
+		middlewares:  a.middlewares,
+	}
+}
+
+// thinkAndAct executes a single iteration of the ReAct loop: format memory,
+// call the model (through model middlewares) and execute requested tools.
+// The caller decides whether to iterate again based on the returned message.
 func (a *ReActAgent) thinkAndAct(ctx context.Context) (*message.Msg, error) {
-	// --- Top-level tracing span for the entire chat call ---
-	ctx, span := tracing.StartSpan(ctx, "chat "+a.model.ModelName(), tracingAttributes(
-		attribute.String("gen_ai.operation.name", "chat"),
-		attribute.String("gen_ai.request.model", a.model.ModelName()),
-	)...)
-	defer span.End()
+	return a.runner().run(ctx, nil)
+}
 
-	// --- Step 1: Format conversation history ---
-	// Convert internal Msg objects into the model provider's expected request format
-	msgs := a.mem.GetMessages()
-	formatCtx, formatSpan := tracing.StartSpan(ctx, "format "+a.name, tracingAttributes(
-		attribute.String("gen_ai.operation.name", "format"),
-		attribute.String("gen_ai.agent.name", a.name),
-	)...)
-	formatted, err := a.fmt.Format(msgs)
-	if err != nil {
-		formatSpan.SetAttributes(spanInputAttrsOnly(msgs)...)
-		formatSpan.RecordError(err)
-		formatSpan.SetStatus(codes.Error, err.Error())
-		formatSpan.End()
-		span.RecordError(err)
-		span.SetStatus(codes.Error, err.Error())
-		return nil, fmt.Errorf("format messages: %w", err)
-	}
-	formatSpan.SetAttributes(spanIOAttrs(msgs, formatted)...)
-	formatSpan.SetStatus(codes.Ok, "")
-	formatSpan.End()
-
-	// --- Step 2: Call the LLM ---
-	// Attach tool schemas if a toolkit is configured, allowing the model to request tool use
-	var opts []model.CallOption
-	if a.toolkit != nil && len(a.toolkit.GetSchemas()) > 0 {
-		opts = append(opts, model.CallOption{
-			Tools:      a.toolkit.GetSchemas(),
-			ToolChoice: "auto",
-		})
-	}
-
-	chatResp, err := a.model.Call(formatCtx, formatted, opts...)
-	if err != nil {
-		span.SetAttributes(spanInputAttrsOnly(formatted)...)
-		span.RecordError(err)
-		span.SetStatus(codes.Error, err.Error())
-		return nil, fmt.Errorf("model call: %w", err)
-	}
-	var usageAttrs []attribute.KeyValue
-	if chatResp != nil {
-		usageAttrs = spanIOAttrs(formatted, chatResp.Content)
-		if chatResp.Usage != nil {
-			usageAttrs = append(usageAttrs,
-				attribute.Int("gen_ai.usage.input_tokens", chatResp.Usage.InputTokens),
-				attribute.Int("gen_ai.usage.output_tokens", chatResp.Usage.OutputTokens),
-			)
-		}
-	}
-	span.SetAttributes(usageAttrs...)
-
-	// --- Step 3: Persist the assistant's response ---
-	assistantMsg := &message.Msg{
-		ID:        utils.ShortUUID(),
-		Name:      a.name,
-		Role:      "assistant",
-		Content:   chatResp.Content,
-		Timestamp: time.Now().Format("2006-01-02 15:04:05.000"),
-	}
-	if err := a.mem.Add(ctx, assistantMsg); err != nil {
-		return nil, fmt.Errorf("add assistant message: %w", err)
-	}
-
-	// Forward to studio UI if connected
-	if sc := studio.GetClient(); sc != nil {
-		studio.ForwardMessage(ctx, a.name, "assistant", assistantMsg)
-	}
-
-	// --- Step 4: Handle tool calls (if any) ---
-	// When the model returns tool_use blocks, execute each tool and collect the results.
-	// The tool results are stored in memory so the next iteration can see them.
-	if chatResp.HasToolUse() {
-		toolUseBlocks := chatResp.GetToolUseBlocks()
-		var toolResultBlocks []message.ContentBlock
-
-		for _, block := range toolUseBlocks {
-			toolName := message.GetBlockToolUseName(block)
-			toolID := message.GetBlockToolUseID(block)
-			toolInput := message.GetBlockToolUseInput(block)
-
-			// Parse tool input into a map; if parsing fails, record an error result
-			args, ok := toMap(toolInput)
-			if !ok {
-				toolResultBlocks = append(toolResultBlocks, message.NewToolResultBlock(
-					toolID, fmt.Sprintf("invalid tool input: %v", toolInput), true,
-				))
-				continue
-			}
-
-			// Execute the tool with its own tracing span
-			_, toolSpan := tracing.StartSpan(ctx, "execute_tool "+toolName, tracingAttributes(
-				attribute.String("gen_ai.operation.name", "execute_tool"),
-				attribute.String("gen_ai.tool.name", toolName),
-			)...)
-			toolSpan.SetAttributes(spanToolInputAttrsOnly(args)...)
-
-			if a.hooks.toolApproval != nil {
-				decision, approvalErr := a.hooks.toolApproval(ctx, ToolApprovalRequest{
-					ToolName: toolName,
-					ToolID:   toolID,
-					Args:     args,
-				})
-				if approvalErr != nil {
-					toolSpan.AddEvent("tool_approval_error")
-					toolSpan.RecordError(approvalErr)
-					toolSpan.SetStatus(codes.Error, approvalErr.Error())
-					toolSpan.End()
-					toolResultBlocks = append(toolResultBlocks, message.NewToolResultBlock(
-						toolID, fmt.Sprintf("tool approval error: %v", approvalErr), true,
-					))
-					continue
-				}
-				switch decision.Type {
-				case ToolDecisionReject:
-					reason := decision.Reason
-					if reason == "" {
-						reason = "tool call rejected by human"
-					}
-					toolSpan.AddEvent("tool_rejected")
-					toolSpan.SetAttributes(spanToolOutputAttrsOnly(map[string]any{
-						"error":     reason,
-						"tool_name": toolName,
-					})...)
-					toolSpan.SetStatus(codes.Ok, "rejected")
-					toolSpan.End()
-					toolResultBlocks = append(toolResultBlocks, message.NewToolResultBlock(
-						toolID, reason, true,
-					))
-					continue
-				case ToolDecisionEdit:
-					if decision.EditedArgs != nil {
-						args = decision.EditedArgs
-						toolSpan.SetAttributes(spanToolInputAttrsOnly(args)...)
-					}
-					toolSpan.AddEvent("tool_args_edited")
-				case ToolDecisionApprove:
-					toolSpan.AddEvent("tool_approved")
-				}
-			}
-
-			result, execErr := a.toolkit.Execute(ctx, toolName, args)
-			if execErr != nil {
-				toolSpan.SetAttributes(spanToolOutputAttrsOnly(map[string]any{
-					"error": execErr.Error(),
-				})...)
-				toolSpan.RecordError(execErr)
-				toolSpan.SetStatus(codes.Error, execErr.Error())
-				toolSpan.End()
-				// Record execution error as a tool result so the LLM can react to it
-				toolResultBlocks = append(toolResultBlocks, message.NewToolResultBlock(
-					toolID, execErr.Error(), true,
-				))
-				continue
-			}
-			toolSpan.SetAttributes(spanToolOutputAttrsOnly(map[string]any{
-				"content":   result.Content,
-				"is_error":  result.IsError,
-				"tool_name": toolName,
-			})...)
-			toolSpan.SetStatus(codes.Ok, "")
-			toolSpan.End()
-
-			toolResultBlocks = append(toolResultBlocks, message.NewToolResultBlock(
-				toolID, result.Content, result.IsError,
-			))
-		}
-
-		// Store all tool results as a single "tool" message in memory
-		toolResultMsg := &message.Msg{
-			ID:        utils.ShortUUID(),
-			Name:      "tool",
-			Role:      "tool",
-			Content:   toolResultBlocks,
-			Timestamp: time.Now().Format("2006-01-02 15:04:05.000"),
-		}
-		if err := a.mem.Add(ctx, toolResultMsg); err != nil {
-			return nil, fmt.Errorf("add tool result: %w", err)
-		}
-
-		if sc := studio.GetClient(); sc != nil {
-			studio.ForwardMessage(ctx, "tool", "tool", toolResultMsg)
-		}
-
-		return assistantMsg, nil
-	}
-
-	// No tool calls — the model gave a direct text response, this iteration is complete
-	span.SetStatus(codes.Ok, "")
-	return assistantMsg, nil
+// thinkAndActStream performs one iteration with streaming output.
+// It sends incremental messages through the provided channel.
+func (a *ReActAgent) thinkAndActStream(ctx context.Context, ch chan<- *message.Msg) (*message.Msg, error) {
+	return a.runner().run(ctx, ch)
 }
 
 func tracingAttributes(extra ...attribute.KeyValue) []attribute.KeyValue {
@@ -704,6 +537,9 @@ func (a *ReActAgent) HandleInterrupt(ctx context.Context, msg *message.Msg) (*me
 }
 
 func hasToolUse(msg *message.Msg) bool {
+	if msg == nil {
+		return false
+	}
 	for _, block := range msg.Content {
 		if message.IsToolUseBlock(block) {
 			return true
@@ -733,206 +569,4 @@ func toMap(v interface{}) (map[string]interface{}, bool) {
 		}
 		return m, true
 	}
-}
-
-// thinkAndActStream performs one iteration with streaming output.
-// It sends incremental messages through the provided channel.
-func (a *ReActAgent) thinkAndActStream(ctx context.Context, ch chan<- *message.Msg) (*message.Msg, error) {
-	ctx, span := tracing.StartSpan(ctx, "chat "+a.model.ModelName(), tracingAttributes(
-		attribute.String("gen_ai.operation.name", "chat"),
-		attribute.String("gen_ai.request.model", a.model.ModelName()),
-	)...)
-	defer span.End()
-
-	msgs := a.mem.GetMessages()
-	formatCtx, formatSpan := tracing.StartSpan(ctx, "format "+a.name, tracingAttributes(
-		attribute.String("gen_ai.operation.name", "format"),
-		attribute.String("gen_ai.agent.name", a.name),
-	)...)
-	formatted, err := a.fmt.Format(msgs)
-	if err != nil {
-		formatSpan.SetAttributes(spanInputAttrsOnly(msgs)...)
-		formatSpan.RecordError(err)
-		formatSpan.SetStatus(codes.Error, err.Error())
-		formatSpan.End()
-		span.RecordError(err)
-		span.SetStatus(codes.Error, err.Error())
-		return nil, fmt.Errorf("format messages: %w", err)
-	}
-	formatSpan.SetAttributes(spanIOAttrs(msgs, formatted)...)
-	formatSpan.SetStatus(codes.Ok, "")
-	formatSpan.End()
-
-	var opts []model.CallOption
-	if a.toolkit != nil && len(a.toolkit.GetSchemas()) > 0 {
-		opts = append(opts, model.CallOption{
-			Tools:      a.toolkit.GetSchemas(),
-			ToolChoice: "auto",
-		})
-	}
-
-	streamCh, err := a.model.Stream(formatCtx, formatted, opts...)
-	if err != nil {
-		span.SetAttributes(spanInputAttrsOnly(formatted)...)
-		span.RecordError(err)
-		span.SetStatus(codes.Error, err.Error())
-		return nil, fmt.Errorf("model stream: %w", err)
-	}
-
-	var finalContent []message.ContentBlock
-	var lastUsage *model.ChatUsage
-	for streamResp := range streamCh {
-		finalContent = streamResp.Content
-		if streamResp.Usage != nil {
-			lastUsage = streamResp.Usage
-		}
-
-		streamMsg := &message.Msg{
-			ID:        utils.ShortUUID(),
-			Name:      a.name,
-			Role:      "assistant",
-			Content:   streamResp.Content,
-			Timestamp: time.Now().Format("2006-01-02 15:04:05.000"),
-		}
-		ch <- streamMsg
-
-		if sc := studio.GetClient(); sc != nil {
-			studio.ForwardMessage(ctx, a.name, "assistant", streamMsg)
-		}
-	}
-
-	var usageAttrs []attribute.KeyValue
-	usageAttrs = spanIOAttrs(formatted, finalContent)
-	if lastUsage != nil {
-		usageAttrs = append(usageAttrs,
-			attribute.Int("gen_ai.usage.input_tokens", lastUsage.InputTokens),
-			attribute.Int("gen_ai.usage.output_tokens", lastUsage.OutputTokens),
-		)
-	}
-	span.SetAttributes(usageAttrs...)
-
-	assistantMsg := &message.Msg{
-		ID:        utils.ShortUUID(),
-		Name:      a.name,
-		Role:      "assistant",
-		Content:   finalContent,
-		Timestamp: time.Now().Format("2006-01-02 15:04:05.000"),
-	}
-	if err := a.mem.Add(ctx, assistantMsg); err != nil {
-		return nil, fmt.Errorf("add assistant message: %w", err)
-	}
-
-	chatResp := model.NewChatResponse(finalContent)
-	if chatResp.HasToolUse() {
-		toolUseBlocks := chatResp.GetToolUseBlocks()
-		var toolResultBlocks []message.ContentBlock
-
-		for _, block := range toolUseBlocks {
-			toolName := message.GetBlockToolUseName(block)
-			toolID := message.GetBlockToolUseID(block)
-			toolInput := message.GetBlockToolUseInput(block)
-
-			args, ok := toMap(toolInput)
-			if !ok {
-				toolResultBlocks = append(toolResultBlocks, message.NewToolResultBlock(
-					toolID, fmt.Sprintf("invalid tool input: %v", toolInput), true,
-				))
-				continue
-			}
-
-			_, toolSpan := tracing.StartSpan(ctx, "execute_tool "+toolName, tracingAttributes(
-				attribute.String("gen_ai.operation.name", "execute_tool"),
-				attribute.String("gen_ai.tool.name", toolName),
-			)...)
-			toolSpan.SetAttributes(spanToolInputAttrsOnly(args)...)
-
-			if a.hooks.toolApproval != nil {
-				decision, approvalErr := a.hooks.toolApproval(ctx, ToolApprovalRequest{
-					ToolName: toolName,
-					ToolID:   toolID,
-					Args:     args,
-				})
-				if approvalErr != nil {
-					toolSpan.AddEvent("tool_approval_error")
-					toolSpan.RecordError(approvalErr)
-					toolSpan.SetStatus(codes.Error, approvalErr.Error())
-					toolSpan.End()
-					toolResultBlocks = append(toolResultBlocks, message.NewToolResultBlock(
-						toolID, fmt.Sprintf("tool approval error: %v", approvalErr), true,
-					))
-					continue
-				}
-				switch decision.Type {
-				case ToolDecisionReject:
-					reason := decision.Reason
-					if reason == "" {
-						reason = "tool call rejected by human"
-					}
-					toolSpan.AddEvent("tool_rejected")
-					toolSpan.SetAttributes(spanToolOutputAttrsOnly(map[string]any{
-						"error":     reason,
-						"tool_name": toolName,
-					})...)
-					toolSpan.SetStatus(codes.Ok, "rejected")
-					toolSpan.End()
-					toolResultBlocks = append(toolResultBlocks, message.NewToolResultBlock(
-						toolID, reason, true,
-					))
-					continue
-				case ToolDecisionEdit:
-					if decision.EditedArgs != nil {
-						args = decision.EditedArgs
-						toolSpan.SetAttributes(spanToolInputAttrsOnly(args)...)
-					}
-					toolSpan.AddEvent("tool_args_edited")
-				case ToolDecisionApprove:
-					toolSpan.AddEvent("tool_approved")
-				}
-			}
-
-			result, execErr := a.toolkit.Execute(ctx, toolName, args)
-			if execErr != nil {
-				toolSpan.SetAttributes(spanToolOutputAttrsOnly(map[string]any{
-					"error": execErr.Error(),
-				})...)
-				toolSpan.RecordError(execErr)
-				toolSpan.SetStatus(codes.Error, execErr.Error())
-				toolSpan.End()
-				toolResultBlocks = append(toolResultBlocks, message.NewToolResultBlock(
-					toolID, execErr.Error(), true,
-				))
-				continue
-			}
-
-			toolSpan.SetAttributes(spanToolOutputAttrsOnly(map[string]any{
-				"content":   result.Content,
-				"is_error":  result.IsError,
-				"tool_name": toolName,
-			})...)
-			toolSpan.SetStatus(codes.Ok, "")
-			toolSpan.End()
-
-			toolResultBlocks = append(toolResultBlocks, message.NewToolResultBlock(
-				toolID, result.Content, result.IsError,
-			))
-		}
-
-		toolResultMsg := &message.Msg{
-			ID:        utils.ShortUUID(),
-			Name:      "tool",
-			Role:      "tool",
-			Content:   toolResultBlocks,
-			Timestamp: time.Now().Format("2006-01-02 15:04:05.000"),
-		}
-		if err := a.mem.Add(ctx, toolResultMsg); err != nil {
-			return nil, fmt.Errorf("add tool result: %w", err)
-		}
-
-		if sc := studio.GetClient(); sc != nil {
-			studio.ForwardMessage(ctx, "tool", "tool", toolResultMsg)
-		}
-	}
-
-	span.SetStatus(codes.Ok, "")
-	return assistantMsg, nil
 }

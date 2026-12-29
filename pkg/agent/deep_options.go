@@ -83,6 +83,12 @@ func WithDeepPostReply(h HookFunc) DeepOption {
 	return func(a *DeepAgent) { a.hooks.postReply = append(a.hooks.postReply, h) }
 }
 
+// WithDeepMiddleware appends model/tool middlewares; the first registered is the
+// outermost. Reply interceptors are ignored by DeepAgent.
+func WithDeepMiddleware(mws ...Middleware) DeepOption {
+	return func(a *DeepAgent) { a.middlewares = append(a.middlewares, mws...) }
+}
+
 func WithDeepToolApproval(fn ToolApprovalFunc) DeepOption {
 	return func(a *DeepAgent) { a.hooks.toolApproval = fn }
 }

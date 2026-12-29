@@ -22,6 +22,11 @@ Inspired by [AgentScope](https://github.com/modelscope/agentscope), agentscope-g
 - **Multimodal Messages** — Text, thinking, tool use/result, image, audio, and video content blocks
 - **State Management** — Thread-safe key-value state module for sharing data across agents
 - **Agent Skills** — Load specialized instruction sets from `SKILL.md` directories with YAML front matter; generate skill prompts dynamically for agent system prompts
+- **MCP Client** — Connect to MCP servers over stdio, Streamable HTTP or SSE and register their tools into a Toolkit (`pkg/mcp`)
+- **Structured Output** — `ReActAgent.ReplyStructured(ctx, msg, &out)` derives a JSON Schema from a Go struct and decodes the model's answer into it
+- **Middleware** — Composable reply / model-call / tool-call interceptors, with built-in token budget, model routing and model fallback
+- **Embedding & RAG** — OpenAI-compatible (OpenAI, DashScope, Ollama…) and Gemini embeddings; chunking, in-memory vector store, knowledge base, retrieval tool and RAG middleware (`pkg/embedding`, `pkg/rag`)
+- **More Providers** — DeepSeek, DashScope (Qwen), Moonshot (Kimi), Zhipu (GLM), MiniMax, Volcengine (Doubao), xAI (Grok), Ollama presets, plus the OpenAI Responses API
 
 ## Installation
 
@@ -86,6 +91,9 @@ pkg/
 ├── session/     # Session persistence (JSON, Redis)
 ├── a2a/         # Agent-to-Agent protocol (HTTP server/client/bus)
 ├── module/      # State management
+├── mcp/         # MCP client (stdio / Streamable HTTP / SSE)
+├── embedding/   # Embedding models (OpenAI-compatible, Gemini)
+├── rag/         # Chunking, vector store, knowledge base, RAG middleware
 └── tracing/     # OpenTelemetry tracing
 ```
 
