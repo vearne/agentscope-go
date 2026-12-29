@@ -42,7 +42,8 @@ type DeepAgent struct {
 
 	internalToolkit *tool.Toolkit
 
-	hooks hooks
+	hooks       hooks
+	middlewares []Middleware
 
 	rubric      *RubricMiddleware
 	rubricState RubricState
@@ -99,6 +100,7 @@ func (a *DeepAgent) Reply(ctx context.Context, msg *message.Msg) (*message.Msg, 
 		attribute.String("gen_ai.agent.name", a.name),
 	)...)
 	defer span.End()
+	ctx = withReplyScope(ctx, nil)
 
 	if msg != nil {
 		span.SetAttributes(spanInputAttrsOnly([]*message.Msg{msg})...)
@@ -215,6 +217,7 @@ func (a *DeepAgent) ReplyStream(ctx context.Context, msg *message.Msg) (<-chan *
 		attribute.String("gen_ai.operation.name", "invoke_agent"),
 		attribute.String("gen_ai.agent.name", a.name),
 	)...)
+	ctx = withReplyScope(ctx, nil)
 
 	if msg != nil {
 		span.SetAttributes(spanInputAttrsOnly([]*message.Msg{msg})...)
@@ -388,215 +391,6 @@ func (a *DeepAgent) HandleInterrupt(ctx context.Context, msg *message.Msg) (*mes
 	return resp, nil
 }
 
-// thinkAndAct executes a single iteration of the DeepAgent loop:
-//  1. Format the conversation history from memory into a provider-specific request
-//  2. Call the LLM (with user tools + internal tools like delegate_task)
-//  3. If the LLM requests tool calls, execute each tool, optionally offload large results to disk
-//
-// The caller (Reply loop) handles iteration control and context compression.
-func (a *DeepAgent) thinkAndAct(ctx context.Context) (*message.Msg, error) {
-	ctx, span := tracing.StartSpan(ctx, "chat "+a.model.ModelName(), tracingAttributes(
-		attribute.String("gen_ai.operation.name", "chat"),
-		attribute.String("gen_ai.request.model", a.model.ModelName()),
-	)...)
-	defer span.End()
-
-	// --- Step 1: Format conversation history ---
-	msgs := a.mem.GetMessages()
-	formatCtx, formatSpan := tracing.StartSpan(ctx, "format "+a.name, tracingAttributes(
-		attribute.String("gen_ai.operation.name", "format"),
-		attribute.String("gen_ai.agent.name", a.name),
-	)...)
-	formatted, err := a.fmt.Format(msgs)
-	if err != nil {
-		formatSpan.SetAttributes(spanInputAttrsOnly(msgs)...)
-		formatSpan.RecordError(err)
-		formatSpan.SetStatus(codes.Error, err.Error())
-		formatSpan.End()
-		span.RecordError(err)
-		span.SetStatus(codes.Error, err.Error())
-		return nil, fmt.Errorf("format messages: %w", err)
-	}
-	formatSpan.SetAttributes(spanIOAttrs(msgs, formatted)...)
-	formatSpan.SetStatus(codes.Ok, "")
-	formatSpan.End()
-
-	// --- Step 2: Call the LLM ---
-	// internalToolkit wraps user tools and adds delegate_task; fall back to user toolkit
-	var opts []model.CallOption
-	tk := a.internalToolkit
-	if tk == nil {
-		tk = a.toolkit
-	}
-	if tk != nil && len(tk.GetSchemas()) > 0 {
-		opts = append(opts, model.CallOption{
-			Tools:      tk.GetSchemas(),
-			ToolChoice: "auto",
-		})
-	}
-
-	chatResp, err := a.model.Call(formatCtx, formatted, opts...)
-	if err != nil {
-		span.SetAttributes(spanInputAttrsOnly(formatted)...)
-		span.RecordError(err)
-		span.SetStatus(codes.Error, err.Error())
-		return nil, fmt.Errorf("model call: %w", err)
-	}
-	var usageAttrs []attribute.KeyValue
-	if chatResp != nil {
-		usageAttrs = spanIOAttrs(formatted, chatResp.Content)
-		if chatResp.Usage != nil {
-			usageAttrs = append(usageAttrs,
-				attribute.Int("gen_ai.usage.input_tokens", chatResp.Usage.InputTokens),
-				attribute.Int("gen_ai.usage.output_tokens", chatResp.Usage.OutputTokens),
-			)
-		}
-	}
-	span.SetAttributes(usageAttrs...)
-
-	// --- Step 3: Persist the assistant's response ---
-	assistantMsg := &message.Msg{
-		ID:        utils.ShortUUID(),
-		Name:      a.name,
-		Role:      "assistant",
-		Content:   chatResp.Content,
-		Timestamp: time.Now().Format("2006-01-02 15:04:05.000"),
-	}
-	if err := a.mem.Add(ctx, assistantMsg); err != nil {
-		return nil, fmt.Errorf("add assistant message: %w", err)
-	}
-
-	// Forward to studio UI if connected
-	if sc := studio.GetClient(); sc != nil {
-		studio.ForwardMessage(ctx, a.name, "assistant", assistantMsg)
-	}
-
-	// --- Step 4: Handle tool calls (if any) ---
-	if chatResp.HasToolUse() {
-		toolUseBlocks := chatResp.GetToolUseBlocks()
-		var toolResultBlocks []message.ContentBlock
-
-		for _, block := range toolUseBlocks {
-			toolName := message.GetBlockToolUseName(block)
-			toolID := message.GetBlockToolUseID(block)
-			toolInput := message.GetBlockToolUseInput(block)
-
-			args, ok := toMap(toolInput)
-			if !ok {
-				toolResultBlocks = append(toolResultBlocks, message.NewToolResultBlock(
-					toolID, fmt.Sprintf("invalid tool input: %v", toolInput), true,
-				))
-				continue
-			}
-
-			// Execute the tool with its own tracing span
-			_, toolSpan := tracing.StartSpan(ctx, "execute_tool "+toolName, tracingAttributes(
-				attribute.String("gen_ai.operation.name", "execute_tool"),
-				attribute.String("gen_ai.tool.name", toolName),
-			)...)
-			toolSpan.SetAttributes(spanToolInputAttrsOnly(args)...)
-
-			if a.hooks.toolApproval != nil {
-				decision, approvalErr := a.hooks.toolApproval(ctx, ToolApprovalRequest{
-					ToolName: toolName,
-					ToolID:   toolID,
-					Args:     args,
-				})
-				if approvalErr != nil {
-					toolSpan.AddEvent("tool_approval_error")
-					toolSpan.RecordError(approvalErr)
-					toolSpan.SetStatus(codes.Error, approvalErr.Error())
-					toolSpan.End()
-					toolResultBlocks = append(toolResultBlocks, message.NewToolResultBlock(
-						toolID, fmt.Sprintf("tool approval error: %v", approvalErr), true,
-					))
-					continue
-				}
-				switch decision.Type {
-				case ToolDecisionReject:
-					reason := decision.Reason
-					if reason == "" {
-						reason = "tool call rejected by human"
-					}
-					toolSpan.AddEvent("tool_rejected")
-					toolSpan.SetAttributes(spanToolOutputAttrsOnly(map[string]any{
-						"error":     reason,
-						"tool_name": toolName,
-					})...)
-					toolSpan.SetStatus(codes.Ok, "rejected")
-					toolSpan.End()
-					toolResultBlocks = append(toolResultBlocks, message.NewToolResultBlock(
-						toolID, reason, true,
-					))
-					continue
-				case ToolDecisionEdit:
-					if decision.EditedArgs != nil {
-						args = decision.EditedArgs
-						toolSpan.SetAttributes(spanToolInputAttrsOnly(args)...)
-					}
-					toolSpan.AddEvent("tool_args_edited")
-				case ToolDecisionApprove:
-					toolSpan.AddEvent("tool_approved")
-				}
-			}
-
-			result, execErr := tk.Execute(ctx, toolName, args)
-			if execErr != nil {
-				toolSpan.SetAttributes(spanToolOutputAttrsOnly(map[string]any{
-					"error": execErr.Error(),
-				})...)
-				toolSpan.RecordError(execErr)
-				toolSpan.SetStatus(codes.Error, execErr.Error())
-				toolSpan.End()
-				toolResultBlocks = append(toolResultBlocks, message.NewToolResultBlock(
-					toolID, execErr.Error(), true,
-				))
-				continue
-			}
-
-			// Offload large tool outputs to disk to avoid bloating the context window
-			content := fmt.Sprintf("%v", result.Content)
-			if len(content) > a.offloadThreshold {
-				offloadID := utils.ShortUUID()
-				ref, offloaded := a.offloader.MaybeOffload(content, offloadID)
-				if offloaded {
-					result.Content = ref
-				}
-			}
-
-			toolSpan.SetAttributes(spanToolOutputAttrsOnly(map[string]any{
-				"content":   result.Content,
-				"is_error":  result.IsError,
-				"tool_name": toolName,
-			})...)
-			toolSpan.SetStatus(codes.Ok, "")
-			toolSpan.End()
-
-			toolResultBlocks = append(toolResultBlocks, message.NewToolResultBlock(
-				toolID, result.Content, result.IsError,
-			))
-		}
-
-		toolResultMsg := &message.Msg{
-			ID:        utils.ShortUUID(),
-			Name:      "tool",
-			Role:      "tool",
-			Content:   toolResultBlocks,
-			Timestamp: time.Now().Format("2006-01-02 15:04:05.000"),
-		}
-		if err := a.mem.Add(ctx, toolResultMsg); err != nil {
-			return nil, fmt.Errorf("add tool result: %w", err)
-		}
-
-		if sc := studio.GetClient(); sc != nil {
-			studio.ForwardMessage(ctx, "tool", "tool", toolResultMsg)
-		}
-	}
-
-	span.SetStatus(codes.Ok, "")
-	return assistantMsg, nil
-}
-
 func (a *DeepAgent) maybeCompressContext(ctx context.Context) {
 	msgs := a.mem.GetMessages()
 	estimated := estimateTokens(msgs)
@@ -697,217 +491,47 @@ func (a *DeepAgent) buildInternalToolkit() {
 	}
 }
 
-// thinkAndActStream performs one iteration with streaming output.
-// It sends incremental messages through the provided channel.
-func (a *DeepAgent) thinkAndActStream(ctx context.Context, ch chan<- *message.Msg) (*message.Msg, error) {
-	ctx, span := tracing.StartSpan(ctx, "chat "+a.model.ModelName(), tracingAttributes(
-		attribute.String("gen_ai.operation.name", "chat"),
-		attribute.String("gen_ai.request.model", a.model.ModelName()),
-	)...)
-	defer span.End()
-
-	msgs := a.mem.GetMessages()
-	formatCtx, formatSpan := tracing.StartSpan(ctx, "format "+a.name, tracingAttributes(
-		attribute.String("gen_ai.operation.name", "format"),
-		attribute.String("gen_ai.agent.name", a.name),
-	)...)
-	formatted, err := a.fmt.Format(msgs)
-	if err != nil {
-		formatSpan.SetAttributes(spanInputAttrsOnly(msgs)...)
-		formatSpan.RecordError(err)
-		formatSpan.SetStatus(codes.Error, err.Error())
-		formatSpan.End()
-		span.RecordError(err)
-		span.SetStatus(codes.Error, err.Error())
-		return nil, fmt.Errorf("format messages: %w", err)
-	}
-	formatSpan.SetAttributes(spanIOAttrs(msgs, formatted)...)
-	formatSpan.SetStatus(codes.Ok, "")
-	formatSpan.End()
-
-	var opts []model.CallOption
+func (a *DeepAgent) runner() *stepRunner {
+	// internalToolkit wraps user tools and adds delegate_task; fall back to user toolkit
 	tk := a.internalToolkit
 	if tk == nil {
 		tk = a.toolkit
 	}
-	if tk != nil && len(tk.GetSchemas()) > 0 {
-		opts = append(opts, model.CallOption{
-			Tools:      tk.GetSchemas(),
-			ToolChoice: "auto",
-		})
+	return &stepRunner{
+		agent:           a,
+		name:            a.name,
+		model:           a.model,
+		fmt:             a.fmt,
+		mem:             a.mem,
+		toolkit:         tk,
+		toolApproval:    a.hooks.toolApproval,
+		middlewares:     a.middlewares,
+		transformResult: a.offloadToolResult,
 	}
+}
 
-	streamCh, err := a.model.Stream(formatCtx, formatted, opts...)
-	if err != nil {
-		span.SetAttributes(spanInputAttrsOnly(formatted)...)
-		span.RecordError(err)
-		span.SetStatus(codes.Error, err.Error())
-		return nil, fmt.Errorf("model stream: %w", err)
+// offloadToolResult moves large tool outputs to disk to avoid bloating the context window.
+func (a *DeepAgent) offloadToolResult(result *tool.ToolResponse) {
+	content := fmt.Sprintf("%v", result.Content)
+	if len(content) <= a.offloadThreshold {
+		return
 	}
-
-	var finalContent []message.ContentBlock
-	var lastUsage *model.ChatUsage
-	for streamResp := range streamCh {
-		finalContent = streamResp.Content
-		if streamResp.Usage != nil {
-			lastUsage = streamResp.Usage
-		}
-
-		streamMsg := &message.Msg{
-			ID:        utils.ShortUUID(),
-			Name:      a.name,
-			Role:      "assistant",
-			Content:   streamResp.Content,
-			Timestamp: time.Now().Format("2006-01-02 15:04:05.000"),
-		}
-		ch <- streamMsg
-
-		if sc := studio.GetClient(); sc != nil {
-			studio.ForwardMessage(ctx, a.name, "assistant", streamMsg)
-		}
+	if ref, offloaded := a.offloader.MaybeOffload(content, utils.ShortUUID()); offloaded {
+		result.Content = ref
 	}
+}
 
-	var usageAttrs []attribute.KeyValue
-	usageAttrs = spanIOAttrs(formatted, finalContent)
-	if lastUsage != nil {
-		usageAttrs = append(usageAttrs,
-			attribute.Int("gen_ai.usage.input_tokens", lastUsage.InputTokens),
-			attribute.Int("gen_ai.usage.output_tokens", lastUsage.OutputTokens),
-		)
-	}
-	span.SetAttributes(usageAttrs...)
+// thinkAndAct executes a single iteration of the DeepAgent loop: format memory,
+// call the LLM (with user tools + internal tools like delegate_task) and execute
+// requested tools, offloading large results to disk.
+//
+// The caller (Reply loop) handles iteration control and context compression.
+func (a *DeepAgent) thinkAndAct(ctx context.Context) (*message.Msg, error) {
+	return a.runner().run(ctx, nil)
+}
 
-	assistantMsg := &message.Msg{
-		ID:        utils.ShortUUID(),
-		Name:      a.name,
-		Role:      "assistant",
-		Content:   finalContent,
-		Timestamp: time.Now().Format("2006-01-02 15:04:05.000"),
-	}
-	if err := a.mem.Add(ctx, assistantMsg); err != nil {
-		return nil, fmt.Errorf("add assistant message: %w", err)
-	}
-
-	chatResp := model.NewChatResponse(finalContent)
-	if chatResp.HasToolUse() {
-		toolUseBlocks := chatResp.GetToolUseBlocks()
-		var toolResultBlocks []message.ContentBlock
-
-		for _, block := range toolUseBlocks {
-			toolName := message.GetBlockToolUseName(block)
-			toolID := message.GetBlockToolUseID(block)
-			toolInput := message.GetBlockToolUseInput(block)
-
-			args, ok := toMap(toolInput)
-			if !ok {
-				toolResultBlocks = append(toolResultBlocks, message.NewToolResultBlock(
-					toolID, fmt.Sprintf("invalid tool input: %v", toolInput), true,
-				))
-				continue
-			}
-
-			_, toolSpan := tracing.StartSpan(ctx, "execute_tool "+toolName, tracingAttributes(
-				attribute.String("gen_ai.operation.name", "execute_tool"),
-				attribute.String("gen_ai.tool.name", toolName),
-			)...)
-			toolSpan.SetAttributes(spanToolInputAttrsOnly(args)...)
-
-			if a.hooks.toolApproval != nil {
-				decision, approvalErr := a.hooks.toolApproval(ctx, ToolApprovalRequest{
-					ToolName: toolName,
-					ToolID:   toolID,
-					Args:     args,
-				})
-				if approvalErr != nil {
-					toolSpan.AddEvent("tool_approval_error")
-					toolSpan.RecordError(approvalErr)
-					toolSpan.SetStatus(codes.Error, approvalErr.Error())
-					toolSpan.End()
-					toolResultBlocks = append(toolResultBlocks, message.NewToolResultBlock(
-						toolID, fmt.Sprintf("tool approval error: %v", approvalErr), true,
-					))
-					continue
-				}
-				switch decision.Type {
-				case ToolDecisionReject:
-					reason := decision.Reason
-					if reason == "" {
-						reason = "tool call rejected by human"
-					}
-					toolSpan.AddEvent("tool_rejected")
-					toolSpan.SetAttributes(spanToolOutputAttrsOnly(map[string]any{
-						"error":     reason,
-						"tool_name": toolName,
-					})...)
-					toolSpan.SetStatus(codes.Ok, "rejected")
-					toolSpan.End()
-					toolResultBlocks = append(toolResultBlocks, message.NewToolResultBlock(
-						toolID, reason, true,
-					))
-					continue
-				case ToolDecisionEdit:
-					if decision.EditedArgs != nil {
-						args = decision.EditedArgs
-						toolSpan.SetAttributes(spanToolInputAttrsOnly(args)...)
-					}
-					toolSpan.AddEvent("tool_args_edited")
-				case ToolDecisionApprove:
-					toolSpan.AddEvent("tool_approved")
-				}
-			}
-
-			result, execErr := tk.Execute(ctx, toolName, args)
-			if execErr != nil {
-				toolSpan.SetAttributes(spanToolOutputAttrsOnly(map[string]any{
-					"error": execErr.Error(),
-				})...)
-				toolSpan.RecordError(execErr)
-				toolSpan.SetStatus(codes.Error, execErr.Error())
-				toolSpan.End()
-				toolResultBlocks = append(toolResultBlocks, message.NewToolResultBlock(
-					toolID, execErr.Error(), true,
-				))
-				continue
-			}
-
-			content := fmt.Sprintf("%v", result.Content)
-			if len(content) > a.offloadThreshold {
-				offloadID := utils.ShortUUID()
-				ref, offloaded := a.offloader.MaybeOffload(content, offloadID)
-				if offloaded {
-					result.Content = ref
-				}
-			}
-
-			toolSpan.SetAttributes(spanToolOutputAttrsOnly(map[string]any{
-				"content":   result.Content,
-				"is_error":  result.IsError,
-				"tool_name": toolName,
-			})...)
-			toolSpan.SetStatus(codes.Ok, "")
-			toolSpan.End()
-
-			toolResultBlocks = append(toolResultBlocks, message.NewToolResultBlock(
-				toolID, result.Content, result.IsError,
-			))
-		}
-
-		toolResultMsg := &message.Msg{
-			ID:        utils.ShortUUID(),
-			Name:      "tool",
-			Role:      "tool",
-			Content:   toolResultBlocks,
-			Timestamp: time.Now().Format("2006-01-02 15:04:05.000"),
-		}
-		if err := a.mem.Add(ctx, toolResultMsg); err != nil {
-			return nil, fmt.Errorf("add tool result: %w", err)
-		}
-
-		if sc := studio.GetClient(); sc != nil {
-			studio.ForwardMessage(ctx, "tool", "tool", toolResultMsg)
-		}
-	}
-
-	span.SetStatus(codes.Ok, "")
-	return assistantMsg, nil
+// thinkAndActStream performs one iteration with streaming output.
+// It sends incremental messages through the provided channel.
+func (a *DeepAgent) thinkAndActStream(ctx context.Context, ch chan<- *message.Msg) (*message.Msg, error) {
+	return a.runner().run(ctx, ch)
 }
